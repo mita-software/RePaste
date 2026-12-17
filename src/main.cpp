@@ -366,7 +366,7 @@ void place_panel(POINT anchor, LONG above_y) {
     placing_panel = false;
 }
 
-void show() {
+void show(int requested_section=-1) {
     if (session_locked || shutting_down || settings_open) return;
     if (ui_visible()) { hide(); return; }
     target = GetForegroundWindow();
@@ -390,7 +390,7 @@ void show() {
         }
     }
     place_panel(pos, above_y);
-    if (frontend_view) { frontend_view->clear_query(); refresh(); frontend_view->activate_panel(); return; }
+    if (frontend_view) { pinned_view=frontend_view->prepare_open(requested_section); frontend_view->clear_query(); refresh(); frontend_view->activate_panel(); return; }
     SetWindowTextW(search, L"");
     refresh();
     ShowWindow(panel, SW_SHOW);
@@ -761,8 +761,8 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         info->ptMinTrackSize = {min_width, min_height};
         return 0;
     }
-    case WM_HOTKEY: if (wp == hotkey_id || (wp == winv_id && winv_enabled)) show(); return 0;
-    case winv_message: if (winv_enabled) show(); return 0;
+    case WM_HOTKEY: if (wp == hotkey_id) show(); else if(wp == winv_id && winv_enabled) show(0); return 0;
+    case winv_message: if (winv_enabled) show(0); return 0;
     case thumbnail_message: {
         auto image=thumbnail_worker.take();
         if (image && std::any_of(history.begin(),history.end(),[&](const auto& item){return item.id==image->id;})) {
@@ -805,8 +805,8 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 AppendMenuW(menu, MF_STRING, open_id, L"Open RePaste");
                 AppendMenuW(menu, MF_STRING, pause_id, paused ? L"Resume monitoring" : L"Pause monitoring");
                 AppendMenuW(menu, MF_STRING, clear_id, L"Clear unpinned history");
-                AppendMenuW(menu, MF_STRING, settings_id, L"Clipboard settings...");
-                AppendMenuW(menu, MF_STRING | (winv_enabled ? MF_CHECKED : MF_UNCHECKED), replace_id, L"Replace Win+V (this session)");
+                AppendMenuW(menu, MF_STRING, settings_id, frontend_view?L"Settings...":L"Clipboard settings...");
+                if(!frontend_view)AppendMenuW(menu, MF_STRING | (winv_enabled ? MF_CHECKED : MF_UNCHECKED), replace_id, L"Replace Win+V (this session)");
                 AppendMenuW(menu, MF_STRING, exit_id, L"Exit");
                 SetForegroundWindow(hwnd);
                 const UINT cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY, p.x, p.y, 0, hwnd, nullptr);
@@ -826,9 +826,10 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 if (cmd == clear_id) clear_history(false);
                 if (cmd == settings_id) {
                     hide();
-                    settings_open = true;
+                    if(frontend_view)frontend_view->open_settings();
+                    else {settings_open = true;
                     DialogBoxParamW(GetModuleHandleW(nullptr),MAKEINTRESOURCEW(IDD_CLIPBOARD_SETTINGS),nullptr,settings_proc,0);
-                    settings_open = false;
+                    settings_open = false;}
                 }
                 if (cmd == replace_id) toggle_winv();
                 if (cmd == exit_id) DestroyWindow(hwnd);
@@ -915,6 +916,17 @@ bool start(PanelView& view) { return start_core(GetModuleHandleW(nullptr), &view
 void dismiss() { if (!shutting_down) ::hide(); }
 void refresh_view(uint64_t preferred) { if (!shutting_down) ::refresh(preferred); }
 void section(bool pinned) { if (!shutting_down) ::set_view(pinned); }
+Settings clipboard_settings(){return settings;}
+bool apply_clipboard_settings(const Settings& next){
+    if(shutting_down||!repaste::save_settings(next))return false;
+    settings=next;excluded_apps=repaste::exclusion_names(settings.exclusions);settings_unreadable=false;
+    enforce_limits();save_history();if(ui_visible())::refresh();return true;
+}
+bool replace_winv(bool enabled){
+    if(shutting_down)return false;
+    if(enabled!=winv_enabled)toggle_winv();
+    return enabled==winv_enabled;
+}
 bool paste(bool copy_only, bool plain) { return !shutting_down&&::use_selection(copy_only,plain); }
 bool paste_text(const std::wstring& text,bool copy_only) {
     if(shutting_down||text.empty()||text.size()>max_item_bytes/sizeof(wchar_t))return false;

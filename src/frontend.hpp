@@ -5,6 +5,7 @@
 #include <string>
 #include "history_store.hpp"
 #include "thumbnail.hpp"
+#include "settings.hpp"
 
 namespace repaste::frontend {
 // All frontend operations run on the existing UI/message-pump thread.
@@ -19,6 +20,8 @@ struct PanelView {
     virtual void thumbnail_ready() = 0;
     virtual void exit_app() = 0;
     virtual void secure_lock() = 0;
+    virtual void open_settings() = 0;
+    virtual bool prepare_open(int requested_section) = 0;
 protected:
     ~PanelView() = default;
 };
@@ -26,6 +29,9 @@ bool start(PanelView& view);
 void dismiss();
 void refresh_view(uint64_t preferred = 0);
 void section(bool pinned);
+Settings clipboard_settings();
+bool apply_clipboard_settings(const Settings& next);
+bool replace_winv(bool enabled);
 bool paste(bool copy_only = false, bool plain = false);
 bool paste_text(const std::wstring& text, bool copy_only);
 bool paste_media(const std::vector<BYTE>& png,const std::vector<BYTE>& gif,bool copy_only);
