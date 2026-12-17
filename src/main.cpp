@@ -4,7 +4,10 @@
 #include <shellapi.h>
 #include <wtsapi32.h>
 #include <algorithm>
-#include <array>
+#include <cstdint>
+#include <cwchar>
+#include <iterator>
+#include <utility>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -13,15 +16,17 @@
 namespace {
 constexpr UINT tray_message = WM_APP + 1;
 constexpr int hotkey_id = 1, search_id = 2, list_id = 3;
-constexpr UINT open_id = 101, exit_id = 102;
-constexpr std::array<const wchar_t*, 5> samples{
-    L"RePaste prototype: sample text",
-    L"cmake --build --preset release",
-    L"Review the source code without modifying it.",
-    L"\u0645\u062a\u0646 \u0622\u0632\u0645\u0627\u06cc\u0634\u06cc \u0641\u0627\u0631\u0633\u06cc",
-    L"Hello, Windows!"
-};
-HWND panel{}, search{}, list{}, status{}, target{}, target_focus{};
+constexpr UINT open_id = 101, exit_id = 102, pause_id = 103, clear_id = 104;
+constexpr int clipboard_id = 5, pinned_id = 6;
+constexpr size_t max_items = 200, max_item_bytes = 256 * 1024, max_history_bytes = 8 * 1024 * 1024;
+struct Item { uint64_t id; std::wstring text; bool pinned{}; };
+std::vector<Item> history;
+uint64_t next_id = 1;
+size_t history_bytes{};
+bool paused{}, pinned_view{}, session_locked{};
+DWORD last_sequence{};
+UINT exclude_format{}, history_format{}, cloud_format{}, private_format{}, file_group_a{}, file_group_w{};
+HWND panel{}, search{}, list{}, status{}, clipboard_tab{}, pinned_tab{}, target{}, target_focus{};
 DWORD target_thread{}, target_pid{};
 UINT taskbar_created{};
 unsigned long long clipboard_events{};
@@ -35,7 +40,7 @@ void notify(const wchar_t* message) {
     if (!registered) return;
     NOTIFYICONDATAW n = tray;
     n.uFlags = NIF_INFO;
-    lstrcpynW(n.szInfoTitle, L"RePaste prototype", ARRAYSIZE(n.szInfoTitle));
+    lstrcpynW(n.szInfoTitle, L"RePaste", ARRAYSIZE(n.szInfoTitle));
     lstrcpynW(n.szInfo, message, ARRAYSIZE(n.szInfo));
     n.dwInfoFlags = NIIF_INFO;
     Shell_NotifyIconW(NIM_MODIFY, &n);
@@ -49,7 +54,7 @@ void add_tray() {
     tray.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     tray.uCallbackMessage = tray_message;
     tray.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
-    lstrcpynW(tray.szTip, L"RePaste prototype (Ctrl+Alt+V)", ARRAYSIZE(tray.szTip));
+    lstrcpynW(tray.szTip, paused ? L"RePaste - paused (Ctrl+Alt+V)" : L"RePaste - Clipboard (Ctrl+Alt+V)", ARRAYSIZE(tray.szTip));
     registered = Shell_NotifyIconW(NIM_ADD, &tray) != FALSE;
 }
 
@@ -61,29 +66,145 @@ std::wstring query() {
     return value;
 }
 
-void refresh() {
-    if (!list || !search) return;
-    const auto q = query();
-    SendMessageW(list, LB_RESETCONTENT, 0, 0);
-    visible.clear();
-    for (size_t i = 0; i < samples.size(); ++i) {
-        if (repaste::matches(samples[i], q)) {
-            const auto result = SendMessageW(list, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(samples[i]));
-            if (result >= 0) visible.push_back(i);
-        }
-    }
-    if (!visible.empty()) SendMessageW(list, LB_SETCURSEL, 0, 0);
+uint64_t selected_id() {
+    const auto index = SendMessageW(list, LB_GETCURSEL, 0, 0);
+    if (index < 0 || static_cast<size_t>(index) >= visible.size()) return 0;
+    return history[visible[static_cast<size_t>(index)]].id;
 }
-
 void update_status() {
     if (!status) return;
-    const auto text = L"Enter: paste | Ctrl+Enter: copy | Esc: close\nClipboard events: " +
-        std::to_wstring(clipboard_events) + L" (contents not captured)";
+    std::wstring text = paused ? L"Monitoring paused" : L"Monitoring active";
+    text += L" | " + std::to_wstring(history.size()) + L" items (session only)\n";
+    text += visible.empty() ? L"No items. Copy text or change search."
+                           : L"Enter: paste | Ctrl+Enter: copy | Ctrl+P: pin";
     SetWindowTextW(status, text.c_str());
+}
+void refresh(uint64_t preferred = 0) {
+    if (!list || !search) return;
+    const auto q = query();
+    SendMessageW(list, WM_SETREDRAW, FALSE, 0);
+    SendMessageW(list, LB_RESETCONTENT, 0, 0);
+    visible.clear();
+    int selection = 0;
+    for (size_t i = 0; i < history.size(); ++i) {
+        const auto& item = history[i];
+        if ((pinned_view && !item.pinned) || !repaste::matches(item.text, q)) continue;
+        std::wstring label = item.pinned ? L"[Pinned] " : L"";
+        const size_t count = std::min(item.text.size(), size_t{160});
+        label.append(item.text, 0, count);
+        for (auto& c : label) if (c == L'\r' || c == L'\n' || c == L'\t') c = L' ';
+        if (item.text.size() > count) label += L"\u2026";
+        const auto result = SendMessageW(list, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label.c_str()));
+        if (result >= 0) {
+            if (item.id == preferred) selection = static_cast<int>(visible.size());
+            visible.push_back(i);
+        }
+    }
+    if (!visible.empty()) SendMessageW(list, LB_SETCURSEL, selection, 0);
+    SendMessageW(list, WM_SETREDRAW, TRUE, 0);
+    InvalidateRect(list, nullptr, TRUE);
+    SendMessageW(clipboard_tab, BM_SETCHECK, !pinned_view, 0);
+    SendMessageW(pinned_tab, BM_SETCHECK, pinned_view, 0);
+    update_status();
+}
+void erase_item(size_t index) {
+    auto& text = history[index].text;
+    history_bytes -= text.size() * sizeof(wchar_t);
+    if (!text.empty()) SecureZeroMemory(text.data(), text.size() * sizeof(wchar_t));
+    history.erase(history.begin() + static_cast<std::ptrdiff_t>(index));
+}
+void clear_history(bool all) {
+    visible.clear();
+    for (size_t i = history.size(); i > 0; --i)
+        if (all || !history[i - 1].pinned) erase_item(i - 1);
+    if (IsWindowVisible(panel)) refresh();
+}
+void set_view(bool pinned) {
+    pinned_view = pinned;
+    SetWindowTextW(search, L"");
+    refresh();
+    SetFocus(search);
+}
+void pin_selection() {
+    const auto index = SendMessageW(list, LB_GETCURSEL, 0, 0);
+    if (index < 0 || static_cast<size_t>(index) >= visible.size()) return;
+    auto& item = history[visible[static_cast<size_t>(index)]];
+    item.pinned = !item.pinned;
+    refresh(item.id);
+}
+void delete_selection() {
+    const auto index = SendMessageW(list, LB_GETCURSEL, 0, 0);
+    if (index < 0 || static_cast<size_t>(index) >= visible.size()) return;
+    erase_item(visible[static_cast<size_t>(index)]);
+    refresh();
+}
+// Present but unreadable policy values are conservatively excluded.
+bool denies_capture(UINT format) {
+    if (!IsClipboardFormatAvailable(format)) return false;
+    const HANDLE handle = GetClipboardData(format);
+    if (!handle || GlobalSize(handle) < sizeof(DWORD)) return true;
+    const auto* value = static_cast<const DWORD*>(GlobalLock(handle));
+    if (!value) return true;
+    const bool deny = *value != 1;
+    GlobalUnlock(handle);
+    return deny;
+}
+void record_text(std::wstring text) {
+    const auto preferred = IsWindowVisible(panel) ? selected_id() : 0;
+    auto found = std::find_if(history.begin(), history.end(), [&](const Item& item) { return item.text == text; });
+    if (found != history.end()) {
+        std::rotate(history.begin(), found, found + 1);
+        if (!text.empty()) SecureZeroMemory(text.data(), text.size() * sizeof(wchar_t));
+    } else {
+        const size_t bytes = text.size() * sizeof(wchar_t);
+        while (history.size() >= max_items || history_bytes + bytes > max_history_bytes) {
+            const auto evict = std::find_if(history.rbegin(), history.rend(), [](const Item& item) { return !item.pinned; });
+            if (evict == history.rend()) {
+                if (!text.empty()) SecureZeroMemory(text.data(), text.size() * sizeof(wchar_t));
+                return;
+            }
+            erase_item(static_cast<size_t>(std::distance(history.begin(), evict.base()) - 1));
+        }
+        history.insert(history.begin(), Item{next_id++, std::move(text), false});
+        history_bytes += bytes;
+    }
+    if (IsWindowVisible(panel)) refresh(preferred);
+    else visible.clear();
+}
+void capture_clipboard() {
+    if (paused || session_locked || !exclude_format || !history_format || !cloud_format ||
+        !private_format || !file_group_a || !file_group_w) return;
+    const DWORD sequence = GetClipboardSequenceNumber();
+    if (sequence == last_sequence || GetClipboardOwner() == panel) return;
+    if (!OpenClipboard(panel)) return;
+    std::wstring text;
+    if (GetClipboardOwner() != panel &&
+        !IsClipboardFormatAvailable(CF_HDROP) &&
+        !IsClipboardFormatAvailable(file_group_a) && !IsClipboardFormatAvailable(file_group_w) &&
+        !IsClipboardFormatAvailable(exclude_format) && !IsClipboardFormatAvailable(private_format) &&
+        !denies_capture(history_format) && !denies_capture(cloud_format) &&
+        IsClipboardFormatAvailable(CF_UNICODETEXT)) {
+        const HANDLE handle = GetClipboardData(CF_UNICODETEXT);
+        const size_t bytes = handle ? GlobalSize(handle) : 0;
+        if (bytes >= sizeof(wchar_t) && bytes <= max_item_bytes + sizeof(wchar_t)) {
+            const auto* data = static_cast<const wchar_t*>(GlobalLock(handle));
+            if (data) {
+                const auto* end = std::wmemchr(data, L'\0', bytes / sizeof(wchar_t));
+                if (end && end != data && static_cast<size_t>(end - data) * sizeof(wchar_t) <= max_item_bytes)
+                    text.assign(data, end);
+                GlobalUnlock(handle);
+            }
+        }
+    }
+    last_sequence = GetClipboardSequenceNumber();
+    CloseClipboard();
+    if (!text.empty()) record_text(std::move(text));
 }
 
 void hide() {
     ShowWindow(panel, SW_HIDE);
+    if (list) SendMessageW(list, LB_RESETCONTENT, 0, 0);
+    visible.clear();
     target = target_focus = nullptr;
     target_thread = target_pid = 0;
 }
@@ -126,7 +247,7 @@ void show() {
     SetFocus(search);
 }
 
-bool copy_sample(const wchar_t* value) {
+bool copy_text(const wchar_t* value) {
     const size_t bytes = (wcslen(value) + 1) * sizeof(wchar_t);
     HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE, bytes);
     if (!mem) return false;
@@ -144,11 +265,10 @@ bool copy_sample(const wchar_t* value) {
 void use_selection(bool copy_only) {
     const auto index = SendMessageW(list, LB_GETCURSEL, 0, 0);
     if (index < 0 || static_cast<size_t>(index) >= visible.size()) return;
-    // Only synthetic sample text is transferable in this first validation slice.
     const HWND old_target = target, old_focus = target_focus;
     const DWORD old_thread = target_thread, old_pid = target_pid;
     const bool was_foreground = GetForegroundWindow() == panel;
-    if (!copy_sample(samples[visible[static_cast<size_t>(index)]])) {
+    if (!copy_text(history[visible[static_cast<size_t>(index)]].text.c_str())) {
         notify(L"Clipboard unavailable. Try again.");
         return;
     }
@@ -160,7 +280,7 @@ void use_selection(bool copy_only) {
         !IsWindow(old_target) || !IsWindow(old_focus) ||
         GetWindowThreadProcessId(old_target, &pid) != old_thread || pid != old_pid) {
         hide();
-        notify(L"Original paste target unavailable. Sample copied.");
+        notify(L"Original paste target unavailable. Text copied.");
         return;
     }
     // Request activation while our panel still owns the foreground.
@@ -173,7 +293,7 @@ void use_selection(bool copy_only) {
     if (!activated ||
         !SendMessageTimeoutW(old_target, WM_NULL, 0, 0,
                              SMTO_ABORTIFHUNG | SMTO_BLOCK | SMTO_ERRORONEXIT, 150, &ignored)) {
-        notify(L"Could not activate original window. Sample copied.");
+        notify(L"Could not activate original window. Text copied.");
         return;
     }
     GUITHREADINFO gui{};
@@ -181,7 +301,7 @@ void use_selection(bool copy_only) {
     if (GetForegroundWindow() != old_target ||
         GetWindowThreadProcessId(old_target, &pid) != old_thread || pid != old_pid ||
         !GetGUIThreadInfo(old_thread, &gui) || gui.hwndFocus != old_focus) {
-        notify(L"Original focus not restored. Sample copied.");
+        notify(L"Original focus not restored. Text copied.");
         return;
     }
     if (GetClipboardSequenceNumber() != sequence || GetClipboardOwner() != panel) {
@@ -190,7 +310,7 @@ void use_selection(bool copy_only) {
     }
     for (int key : {VK_CONTROL, VK_SHIFT, VK_MENU, VK_LWIN, VK_RWIN}) {
         if (GetAsyncKeyState(key) & 0x8000) {
-            notify(L"Modifier key still held. Sample copied.");
+            notify(L"Modifier key still held. Text copied.");
             return;
         }
     }
@@ -205,7 +325,7 @@ void use_selection(bool copy_only) {
     input[2].ki.wVk = 'V'; input[2].ki.dwFlags = KEYEVENTF_KEYUP;
     input[3].ki.wVk = VK_CONTROL; input[3].ki.dwFlags = KEYEVENTF_KEYUP;
     if (SendInput(ARRAYSIZE(input), input, sizeof(INPUT)) != ARRAYSIZE(input))
-        notify(L"Automatic paste not confirmed. Sample remains on clipboard.");
+        notify(L"Automatic paste not confirmed. Text remains on clipboard.");
 }
 
 void navigate(int delta) {
@@ -221,8 +341,10 @@ void layout() {
     const int dpi = static_cast<int>(GetDpiForWindow(panel));
     const auto s = [dpi](int n) { return MulDiv(n, dpi, 96); };
     const int width = std::max(1, static_cast<int>(r.right) - s(24));
-    MoveWindow(search, s(12), s(12), width, s(26), TRUE);
-    MoveWindow(list, s(12), s(46), width, std::max(1, static_cast<int>(r.bottom) - s(105)), TRUE);
+    MoveWindow(clipboard_tab, s(12), s(8), s(105), s(25), TRUE);
+    MoveWindow(pinned_tab, s(125), s(8), s(90), s(25), TRUE);
+    MoveWindow(search, s(12), s(40), width, s(26), TRUE);
+    MoveWindow(list, s(12), s(74), width, std::max(1, static_cast<int>(r.bottom) - s(133)), TRUE);
     MoveWindow(status, s(12), std::max(s(46), static_cast<int>(r.bottom) - s(52)), width, s(44), TRUE);
 }
 
@@ -231,16 +353,20 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
     case WM_CREATE: {
         panel = hwnd;
+        clipboard_tab = CreateWindowW(L"BUTTON", L"Clipboard", WS_CHILD | WS_VISIBLE | BS_AUTORADIOBUTTON | WS_GROUP,
+            0, 0, 0, 0, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(clipboard_id)), nullptr, nullptr);
+        pinned_tab = CreateWindowW(L"BUTTON", L"Pinned", WS_CHILD | WS_VISIBLE | BS_AUTORADIOBUTTON,
+            0, 0, 0, 0, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(pinned_id)), nullptr, nullptr);
         search = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL,
             0, 0, 0, 0, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(search_id)), nullptr, nullptr);
         list = CreateWindowExW(WS_EX_CLIENTEDGE, L"LISTBOX", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT,
             0, 0, 0, 0, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(list_id)), nullptr, nullptr);
         status = CreateWindowW(L"STATIC", L"", WS_CHILD | WS_VISIBLE, 0, 0, 0, 0, hwnd, nullptr, nullptr, nullptr);
-        if (!search || !list || !status) return -1;
-        for (HWND child : {search, list, status})
+        if (!search || !list || !status || !clipboard_tab || !pinned_tab) return -1;
+        for (HWND child : {search, list, status, clipboard_tab, pinned_tab})
             SendMessageW(child, WM_SETFONT, reinterpret_cast<WPARAM>(GetStockObject(DEFAULT_GUI_FONT)), TRUE);
         SendMessageW(search, EM_SETLIMITTEXT, 256, 0);
-        SendMessageW(search, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(L"Search samples..."));
+        SendMessageW(search, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(L"Search clipboard..."));
         refresh();
         update_status();
         return 0;
@@ -257,11 +383,16 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
     case WM_HOTKEY: if (wp == hotkey_id) show(); return 0;
-    case WM_CLIPBOARDUPDATE: ++clipboard_events; if (IsWindowVisible(hwnd)) update_status(); return 0;
-    case WM_WTSSESSION_CHANGE: if (wp == WTS_SESSION_LOCK) hide(); return 0;
+    case WM_CLIPBOARDUPDATE: capture_clipboard(); return 0;
+    case WM_WTSSESSION_CHANGE:
+        if (wp == WTS_SESSION_LOCK) { session_locked = true; hide(); }
+        if (wp == WTS_SESSION_UNLOCK) { last_sequence = GetClipboardSequenceNumber(); session_locked = false; }
+        return 0;
     case WM_POWERBROADCAST: if (wp == PBT_APMSUSPEND) hide(); return TRUE;
     case WM_ACTIVATE: if (LOWORD(wp) == WA_INACTIVE && IsWindowVisible(hwnd)) hide(); return 0;
     case WM_COMMAND:
+        if (LOWORD(wp) == clipboard_id && HIWORD(wp) == BN_CLICKED) set_view(false);
+        if (LOWORD(wp) == pinned_id && HIWORD(wp) == BN_CLICKED) set_view(true);
         if (LOWORD(wp) == search_id && HIWORD(wp) == EN_CHANGE) refresh();
         if (LOWORD(wp) == list_id && HIWORD(wp) == LBN_DBLCLK) use_selection(false);
         return 0;
@@ -271,19 +402,33 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             POINT p{}; GetCursorPos(&p);
             HMENU menu = CreatePopupMenu();
             if (menu) {
-                AppendMenuW(menu, MF_STRING, open_id, L"Open prototype");
+                AppendMenuW(menu, MF_STRING, open_id, L"Open RePaste");
+                AppendMenuW(menu, MF_STRING, pause_id, paused ? L"Resume monitoring" : L"Pause monitoring");
+                AppendMenuW(menu, MF_STRING, clear_id, L"Clear unpinned history");
                 AppendMenuW(menu, MF_STRING, exit_id, L"Exit");
                 SetForegroundWindow(hwnd);
                 const UINT cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY, p.x, p.y, 0, hwnd, nullptr);
                 DestroyMenu(menu);
                 PostMessageW(hwnd, WM_NULL, 0, 0);
                 if (cmd == open_id) show();
+                if (cmd == pause_id) {
+                    last_sequence = GetClipboardSequenceNumber();
+                    paused = !paused;
+                    if (registered) {
+                        NOTIFYICONDATAW n = tray; n.uFlags = NIF_TIP;
+                        lstrcpynW(n.szTip, paused ? L"RePaste - paused" : L"RePaste - Clipboard", ARRAYSIZE(n.szTip));
+                        Shell_NotifyIconW(NIM_MODIFY, &n);
+                    }
+                    update_status();
+                }
+                if (cmd == clear_id) clear_history(false);
                 if (cmd == exit_id) DestroyWindow(hwnd);
             }
         }
         return 0;
     case WM_CLOSE: DestroyWindow(hwnd); return 0;
     case WM_DESTROY:
+        clear_history(true);
         if (hotkey_registered) UnregisterHotKey(hwnd, hotkey_id);
         if (listening) RemoveClipboardFormatListener(hwnd);
         if (session_registered) WTSUnRegisterSessionNotification(hwnd);
@@ -307,13 +452,22 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
     wc.lpszClassName = L"RePastePhase0";
     if (!RegisterClassW(&wc)) { CloseHandle(mutex); return 1; }
-    panel = CreateWindowExW(WS_EX_TOOLWINDOW, wc.lpszClassName, L"RePaste - Phase 0 samples only",
+    panel = CreateWindowExW(WS_EX_TOOLWINDOW, wc.lpszClassName, L"RePaste - Clipboard preview",
         WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME,
         CW_USEDEFAULT, CW_USEDEFAULT, 440, 350, nullptr, nullptr, instance, nullptr);
     if (!panel) { CloseHandle(mutex); return 1; }
     add_tray();
     hotkey_registered = RegisterHotKey(panel, hotkey_id, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'V') != FALSE;
-    listening = AddClipboardFormatListener(panel) != FALSE;
+    exclude_format = RegisterClipboardFormatW(L"ExcludeClipboardContentFromMonitorProcessing");
+    history_format = RegisterClipboardFormatW(L"CanIncludeInClipboardHistory");
+    cloud_format = RegisterClipboardFormatW(L"CanUploadToCloudClipboard");
+    private_format = RegisterClipboardFormatW(L"Clipboard Viewer Ignore");
+    file_group_a = RegisterClipboardFormatW(L"FileGroupDescriptor");
+    file_group_w = RegisterClipboardFormatW(L"FileGroupDescriptorW");
+    last_sequence = GetClipboardSequenceNumber();
+    listening = exclude_format && history_format && cloud_format && private_format &&
+        file_group_a && file_group_w && AddClipboardFormatListener(panel);
+    paused = !listening;
     session_registered = WTSRegisterSessionNotification(panel, NOTIFY_FOR_THIS_SESSION) != FALSE;
     if (!registered || !hotkey_registered || !listening || !session_registered) {
         MessageBoxW(panel, L"Some prototype integrations are unavailable. Use the tray or close the sample window.", L"RePaste", MB_OK | MB_ICONWARNING);
@@ -331,7 +485,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
             if (msg.hwnd == search && (msg.wParam == VK_UP || msg.wParam == VK_DOWN)) {
                 navigate(msg.wParam == VK_UP ? -1 : 1); continue;
             }
+            if (msg.wParam == VK_TAB && down(VK_CONTROL)) { set_view(!pinned_view); continue; }
             if (msg.wParam == VK_TAB) { SetFocus(msg.hwnd == search ? list : search); continue; }
+            if (msg.wParam == 'P' && down(VK_CONTROL)) { pin_selection(); continue; }
+            if (msg.wParam == VK_DELETE && msg.hwnd == list) { delete_selection(); continue; }
             if (msg.wParam == 'F' && down(VK_CONTROL)) { SetFocus(search); continue; }
         }
         TranslateMessage(&msg);

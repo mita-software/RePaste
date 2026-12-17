@@ -10,7 +10,7 @@ Current development and validation target: Windows 11 x64. Windows 10 is deferre
 
 ## Phase 0 prototype
 
-Development-only. No real clipboard contents are captured, logged or persisted; the listener only counts change notifications. The panel displays synthetic samples. No secrets, reserved-key hooks, installer or production storage yet.
+Development preview. Captures new Unicode text copies after startup; history and pins are session-only and not written to application files. Skips file copies, known private markers, denied history/cloud policy flags and internal copies. Limits: 200 items, 256 KiB per text, 8 MiB text payload total. Oldest unpinned entries are evicted; new entries are skipped if pinned content fills the budget. Pause before copying sensitive data; unmarked sensitive text can be captured. Rich formats, application exclusions, encrypted persistence, secrets, reserved-key hooks and installer are not implemented yet.
 
 Build prerequisites: Visual Studio 2022 with Desktop development with C++, Windows SDK, CMake 3.25+ and Git. From a terminal in the repository:
 
@@ -18,6 +18,6 @@ Build prerequisites: Visual Studio 2022 with Desktop development with C++, Windo
     cmake --build --preset release
     ctest --preset release
 
-Run `build/windows-x64/Release/RePaste.exe`. Open via Ctrl+Alt+V or tray, type to filter, navigate with arrows, Enter to paste into the original editor or Ctrl+Enter to copy. Open from the target editor with the hotkey. Esc clears/closes. Use the tray menu to exit. Test only in a disposable editor: pasting replaces system clipboard contents. Reserved Windows shortcuts remain untouched. The prototype uses the VS generator to avoid a separate Ninja/MSVC environment bootstrap.
+Run `build/windows-x64/Release/RePaste.exe`. Open via Ctrl+Alt+V or tray, type to filter, navigate with arrows, Enter to paste into the original editor or Ctrl+Enter to copy. Open from the target editor with the hotkey. Ctrl+P pins/unpins, Ctrl+Tab switches Clipboard/Pinned, Delete removes the selected item when the list has focus. Tray menu pauses monitoring or clears unpinned items. Esc clears/closes. Use the tray menu to exit. Test only in a disposable editor: pasting replaces system clipboard contents. Reserved Windows shortcuts remain untouched. The prototype uses the VS generator to avoid a separate Ninja/MSVC environment bootstrap.
 
-For desktop testing without build tools, a maintainer may run the `Phase 0 preview` workflow on `main` with explicit public-preview approval. It rebuilds and tests before publishing `RePaste.exe` and `SHA256SUMS.txt` to the `v0.0.2-preview` pre-release. Existing preview tags are not overwritten. The binary is unsigned and is not an installer or a production release. GitHub CI uses standard Windows runners without uploaded artifacts or cache.
+For desktop testing without build tools, a maintainer may run the `Phase 0 preview` workflow on `main` with explicit public-preview approval. It rebuilds and tests before publishing `RePaste.exe` and `SHA256SUMS.txt` to the `v0.0.3-preview` pre-release. Existing preview tags are not overwritten. The binary is unsigned and is not an installer or a production release. GitHub CI uses standard Windows runners without uploaded artifacts or cache.
