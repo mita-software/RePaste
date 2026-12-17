@@ -38,8 +38,9 @@ inline constexpr size_t max_items = 200, max_item_bytes = 256 * 1024,
 
 class HistoryStore {
     static constexpr DWORD old_magic = 0x31504852; // RHP1
-    static constexpr DWORD magic = 0x32504852; // RHP2
-    static constexpr size_t max_plain = max_history_bytes + 8 + max_items * (8 + format_count * 4);
+    static constexpr DWORD rich_magic = 0x32504852; // RHP2
+    static constexpr DWORD magic = 0x33504852; // RHP3
+    static constexpr size_t max_plain = max_history_bytes + 8 + max_items * (16 + format_count * 4);
     static constexpr size_t max_cipher = max_plain + 64 * 1024;
     std::filesystem::path path_;
     std::thread worker_;
@@ -60,12 +61,14 @@ class HistoryStore {
     }
     static std::vector<BYTE> encode(const std::vector<Item>& items) {
         size_t size = 8;
-        for (const auto& item : items) size += 8 + format_count * 4 + item.bytes();
+        for (const auto& item : items) size += 16 + format_count * 4 + item.bytes();
         std::vector<BYTE> data;
         data.reserve(size);
         append(data, magic);
         append(data, static_cast<DWORD>(items.size()));
         for (const auto& item : items) {
+            append(data, static_cast<DWORD>(item.id));
+            append(data, static_cast<DWORD>(item.id >> 32));
             append(data, item.pinned ? 1u : 0u);
             const auto bytes = static_cast<DWORD>(item.text.size() * sizeof(wchar_t));
             append(data, bytes);
@@ -88,7 +91,7 @@ class HistoryStore {
             return true;
         };
         DWORD version{}, count{};
-        if (!read(version) || (version != magic && version != old_magic) ||
+        if (!read(version) || (version != magic && version != rich_magic && version != old_magic) ||
             !read(count) || count > max_items) return false;
         std::vector<Item> result;
         result.reserve(count);
@@ -97,19 +100,21 @@ class HistoryStore {
             return false;
         };
         for (DWORD i = 0; i < count; ++i) {
-            DWORD pinned{}, bytes{};
+            DWORD pinned{}, bytes{}, low{}, high{};
+            if (version == magic && (!read(low) || !read(high) || (!low && !high))) return fail();
             if (!read(pinned) || pinned > 1 || !read(bytes) ||
                 bytes > max_item_bytes || bytes % sizeof(wchar_t) || bytes > size - pos ||
                 (version == old_magic && !bytes)) return fail();
             result.emplace_back();
             auto& item = result.back();
-            item.id = static_cast<uint64_t>(i) + 1;
+            item.id = version == magic ? (uint64_t(high)<<32)|low : static_cast<uint64_t>(i) + 1;
+            for (size_t j=0;j+1<result.size();++j) if (result[j].id==item.id) return fail();
             item.pinned = pinned != 0;
             item.text.resize(bytes / sizeof(wchar_t));
             if (bytes) std::memcpy(item.text.data(), data + pos, bytes);
             if (item.text.find(L'\0') != std::wstring::npos) return fail();
             pos += bytes;
-            if (version == magic) {
+            if (version != old_magic) {
                 for (auto& format : item.formats) {
                     DWORD length{};
                     if (!read(length) || length > max_format_bytes || length > size - pos)

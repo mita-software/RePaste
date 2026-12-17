@@ -432,17 +432,17 @@ bool copy_item(const Item& item, bool plain) {
     return ok;
 }
 
-void transfer_item(const Item& item, bool copy_only, bool plain) {
-    if (GetForegroundWindow() != ui_hwnd()) return;
+bool transfer_item(const Item& item, bool copy_only, bool plain) {
+    if (GetForegroundWindow() != ui_hwnd()) return false;
     const HWND old_target = target, old_focus = target_focus;
     const DWORD old_thread = target_thread, old_pid = target_pid;
     const bool was_foreground = GetForegroundWindow() == ui_hwnd();
-    if (plain && item.text.empty()) { notify(L"No plain text representation."); return; }
+    if (plain && item.text.empty()) { notify(L"No plain text representation."); return false; }
     if (!copy_item(item, plain)) {
         notify(L"Clipboard unavailable. Try again.");
-        return;
+        return false;
     }
-    if (copy_only) { hide(); return; }
+    if (copy_only) { hide(); return true; }
     const DWORD sequence = GetClipboardSequenceNumber();
     DWORD pid{};
     if (!was_foreground || GetForegroundWindow() != ui_hwnd() ||
@@ -451,7 +451,7 @@ void transfer_item(const Item& item, bool copy_only, bool plain) {
         GetWindowThreadProcessId(old_target, &pid) != old_thread || pid != old_pid) {
         hide();
         notify(L"Original paste target unavailable. Item copied.");
-        return;
+        return true;
     }
     // Request activation while our panel still owns the foreground.
     // Cross-thread activation is asynchronous; WM_NULL synchronizes it
@@ -464,7 +464,7 @@ void transfer_item(const Item& item, bool copy_only, bool plain) {
         !SendMessageTimeoutW(old_target, WM_NULL, 0, 0,
                              SMTO_ABORTIFHUNG | SMTO_BLOCK | SMTO_ERRORONEXIT, 150, &ignored)) {
         notify(L"Could not activate original window. Item copied.");
-        return;
+        return true;
     }
     GUITHREADINFO gui{};
     gui.cbSize = sizeof(gui);
@@ -472,21 +472,21 @@ void transfer_item(const Item& item, bool copy_only, bool plain) {
         GetWindowThreadProcessId(old_target, &pid) != old_thread || pid != old_pid ||
         !GetGUIThreadInfo(old_thread, &gui) || gui.hwndFocus != old_focus) {
         notify(L"Original focus not restored. Item copied.");
-        return;
+        return true;
     }
     if (GetClipboardSequenceNumber() != sequence || GetClipboardOwner() != panel) {
         notify(L"Clipboard changed. Automatic paste canceled.");
-        return;
+        return true;
     }
     for (int key : {VK_CONTROL, VK_SHIFT, VK_MENU, VK_LWIN, VK_RWIN}) {
         if (GetAsyncKeyState(key) & 0x8000) {
             notify(L"Modifier key still held. Item copied.");
-            return;
+            return true;
         }
     }
     if (GetForegroundWindow() != old_target) {
         notify(L"Destination changed. Automatic paste canceled.");
-        return;
+        return true;
     }
     INPUT input[4]{};
     for (auto& event : input) event.type = INPUT_KEYBOARD;
@@ -496,12 +496,13 @@ void transfer_item(const Item& item, bool copy_only, bool plain) {
     input[3].ki.wVk = VK_CONTROL; input[3].ki.dwFlags = KEYEVENTF_KEYUP;
     if (SendInput(ARRAYSIZE(input), input, sizeof(INPUT)) != ARRAYSIZE(input))
         notify(L"Automatic paste not confirmed. Item remains on clipboard.");
+    return true;
 }
 
-void use_selection(bool copy_only, bool plain = false) {
+bool use_selection(bool copy_only, bool plain = false) {
     const auto id=selected_id();
     const auto found=std::find_if(history.begin(),history.end(),[=](const auto& item){return item.id==id;});
-    if(found!=history.end())transfer_item(*found,copy_only,plain);
+    return found!=history.end()&&transfer_item(*found,copy_only,plain);
 }
 void navigate(int delta) {
     if (visible.empty()) return;
@@ -811,7 +812,9 @@ static int start_core(HINSTANCE instance, repaste::frontend::PanelView* view) {
     excluded_apps = repaste::exclusion_names(settings.exclusions);
     persistent = store.open(history);
     for (const auto& item : history) history_bytes += item.bytes();
-    next_id = static_cast<uint64_t>(history.size()) + 1;
+    FILETIME now{}; GetSystemTimeAsFileTime(&now);
+    next_id=(uint64_t(now.dwHighDateTime)<<32)|now.dwLowDateTime;
+    for(const auto& item:history) if(item.id<UINT64_MAX)next_id=std::max(next_id,item.id+1);
     if (!settings_unreadable) enforce_limits();
     panel = CreateWindowExW(WS_EX_TOOLWINDOW, wc.lpszClassName, L"RePaste - Clipboard preview",
         WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME,
@@ -847,11 +850,12 @@ bool start(PanelView& view) { return start_core(GetModuleHandleW(nullptr), &view
 void dismiss() { if (!shutting_down) ::hide(); }
 void refresh_view(uint64_t preferred) { if (!shutting_down) ::refresh(preferred); }
 void section(bool pinned) { if (!shutting_down) ::set_view(pinned); }
-void paste(bool copy_only, bool plain) { if (!shutting_down) ::use_selection(copy_only,plain); }
-void paste_text(const std::wstring& text,bool copy_only) {
-    if(shutting_down||text.empty()||text.size()>max_item_bytes/sizeof(wchar_t))return;
-    Item item;item.text=text;::transfer_item(item,copy_only,true);item.wipe();
+bool paste(bool copy_only, bool plain) { return !shutting_down&&::use_selection(copy_only,plain); }
+bool paste_text(const std::wstring& text,bool copy_only) {
+    if(shutting_down||text.empty()||text.size()>max_item_bytes/sizeof(wchar_t))return false;
+    Item item;item.text=text;const bool ok=::transfer_item(item,copy_only,true);item.wipe();return ok;
 }
+const std::vector<Item>& clipboard_items(){return history;}
 std::wstring selected_clipboard_text(uint64_t id) {
     const auto found=std::find_if(history.begin(),history.end(),[=](const auto& item){return item.id==id;});
     return found==history.end()?std::wstring{}:found->text;
