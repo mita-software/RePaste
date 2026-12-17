@@ -38,11 +38,13 @@ MainWindow::MainWindow() {
     KaomojiTab().Checked([this](auto const&,auto const&){if(!loading_)select_section(5);});
     SymbolsTab().Checked([this](auto const&,auto const&){if(!loading_)select_section(6);});
     ManageButton().Click([this](auto const&,auto const&){open_manager();});
+    SecretsButton().Click([this](auto const&,auto const&){core::dismiss();vault_.show(Root().RequestedTheme());});
     SavePromptButton().Click([this](auto const&,auto const&){auto text=core::selected_clipboard_text(selection());if(!text.empty())open_manager(std::move(text));});
     Theme().SelectionChanged([this](auto const&,auto const&){
         const auto i=Theme().SelectedIndex();
         Root().RequestedTheme(i==1?ElementTheme::Light:i==2?ElementTheme::Dark:ElementTheme::Default);
         if(manager_)manager_.Content().as<FrameworkElement>().RequestedTheme(Root().RequestedTheme());
+        vault_.theme(Root().RequestedTheme());
     });
     PinButton().Click([this](auto const&,auto const&){if(is_clipboard_selection())core::pin();});
     DeleteButton().Click([this](auto const&,auto const&){if(is_clipboard_selection())core::remove();});
@@ -110,8 +112,8 @@ void MainWindow::hide_panel() {
     loading_=true;Items().Items().Clear();visible_.clear();pins_.clear();kinds_.clear();Search().Text(L"");loading_=false;
     ImagePreview().Source(nullptr);ImagePreview().Visibility(Visibility::Collapsed);displayed_thumbnail_=0;
 }
-void MainWindow::secure_lock() {}
-void MainWindow::exit_app() { exiting_=true; recent_.stop(); attachment_clipboard_.close(); if(manager_)manager_.Close(); Close(); Application::Current().Exit(); }
+void MainWindow::secure_lock() { vault_.hide(); }
+void MainWindow::exit_app() { exiting_=true; vault_.close(); recent_.stop(); attachment_clipboard_.close(); if(manager_)manager_.Close(); Close(); Application::Current().Exit(); }
 void MainWindow::selection_changed() {
     const int index=Items().SelectedIndex();
     const bool has=index>=0&&size_t(index)<pins_.size();

@@ -5,6 +5,7 @@
 #include "../src/prompt_store.hpp"
 #include "../src/attachment_clipboard.hpp"
 #include "../src/recent_store.hpp"
+#include "vault_view.hpp"
 #include <vector>
 namespace winrt::RePastePreview::implementation {
 struct MainWindow : MainWindowT<MainWindow>, repaste::frontend::PanelView {
@@ -25,6 +26,7 @@ private:
     std::vector<bool> pins_;
     std::vector<repaste::RecentKind> kinds_;
     repaste::RecentStore recent_;
+    VaultView vault_;
     int section_{};
     repaste::RecentKind selected_kind();
     uint64_t row_id();
