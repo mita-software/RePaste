@@ -42,6 +42,14 @@ class WinVHook {
                               self.alt_l_ || self.alt_r_ || (key.flags & LLKHF_ALTDOWN))) {
                             if (PostMessageW(self.receiver_, self.message_, 0, 0)) {
                                 self.swallowed_ = true;
+                                // The shell did not see V, so it would interpret Win-up
+                                // as a standalone Win press. Mask this combination only.
+                                // 0xFF has no key mapping; keep the real Win-up intact.
+                                INPUT mask{};
+                                mask.type = INPUT_KEYBOARD;
+                                mask.ki.wVk = 0xFF;
+                                mask.ki.dwFlags = KEYEVENTF_KEYUP;
+                                SendInput(1, &mask, sizeof(mask));
                                 return 1;
                             }
                         }
