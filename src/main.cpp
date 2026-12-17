@@ -42,6 +42,10 @@ UINT taskbar_created{};
 bool registered{}, listening{}, session_registered{}, hotkey_registered{}, ime_active{};
 std::vector<size_t> visible;
 NOTIFYICONDATAW tray{};
+constexpr int default_width = 600, default_height = 460;
+int preferred_width = default_width, preferred_height = default_height;
+HFONT panel_font{};
+bool placing_panel{};
 
 bool down(int key) { return (GetKeyState(key) & 0x8000) != 0; }
 
@@ -274,6 +278,50 @@ void hide() {
     target_thread = target_pid = 0;
 }
 
+UINT window_dpi(HWND hwnd) {
+    const UINT dpi = GetDpiForWindow(hwnd);
+    return dpi ? dpi : 96;
+}
+int scale(int value, UINT dpi) { return MulDiv(value, static_cast<int>(dpi), 96); }
+
+void fit_to_work_area(RECT& rect, const RECT& work) {
+    const LONG width = std::min(rect.right - rect.left, work.right - work.left);
+    const LONG height = std::min(rect.bottom - rect.top, work.bottom - work.top);
+    rect.left = std::clamp(rect.left, work.left, work.right - width);
+    rect.top = std::clamp(rect.top, work.top, work.bottom - height);
+    rect.right = rect.left + width;
+    rect.bottom = rect.top + height;
+}
+
+void place_panel(POINT anchor, LONG above_y) {
+    MONITORINFO monitor{};
+    monitor.cbSize = sizeof(monitor);
+    if (!GetMonitorInfoW(MonitorFromPoint(anchor, MONITOR_DEFAULTTONEAREST), &monitor)) return;
+    const RECT work = monitor.rcWork;
+    // Move while hidden, so GetDpiForWindow reports the destination monitor's DPI.
+    // Ignore the automatic suggested size during this controlled placement.
+    placing_panel = true;
+    RECT current{};
+    GetWindowRect(panel, &current);
+    const int first_width = std::min(static_cast<int>(current.right - current.left),
+                                     static_cast<int>(work.right - work.left));
+    const int first_height = std::min(static_cast<int>(current.bottom - current.top),
+                                      static_cast<int>(work.bottom - work.top));
+    SetWindowPos(panel, HWND_TOPMOST, work.left, work.top, first_width, first_height, SWP_NOACTIVATE);
+    const UINT dpi = window_dpi(panel);
+    const LONG width = std::min<LONG>(scale(preferred_width, dpi), work.right - work.left);
+    const LONG height = std::min<LONG>(scale(preferred_height, dpi), work.bottom - work.top);
+    const LONG gap = scale(6, dpi);
+    LONG y = anchor.y + gap;
+    if (y + height > work.bottom && above_y - gap - height >= work.top)
+        y = above_y - gap - height;
+    RECT final_rect{anchor.x, y, anchor.x + width, y + height};
+    fit_to_work_area(final_rect, work);
+    SetWindowPos(panel, HWND_TOPMOST, final_rect.left, final_rect.top,
+                 final_rect.right - final_rect.left, final_rect.bottom - final_rect.top, SWP_NOACTIVATE);
+    placing_panel = false;
+}
+
 void show() {
     if (session_locked) return;
     if (IsWindowVisible(panel)) { hide(); return; }
@@ -283,31 +331,23 @@ void show() {
     target_thread = target ? GetWindowThreadProcessId(target, &target_pid) : 0;
     POINT pos{};
     GetCursorPos(&pos);
+    LONG above_y = pos.y;
     GUITHREADINFO gui{};
     gui.cbSize = sizeof(gui);
     if (target_thread && GetGUIThreadInfo(target_thread, &gui)) {
         target_focus = gui.hwndFocus;
         if (gui.hwndCaret) {
             POINT caret{gui.rcCaret.left, gui.rcCaret.bottom};
-            if (ClientToScreen(gui.hwndCaret, &caret)) pos = caret;
+            POINT top{gui.rcCaret.left, gui.rcCaret.top};
+            if (ClientToScreen(gui.hwndCaret, &caret)) {
+                pos = caret;
+                above_y = ClientToScreen(gui.hwndCaret, &top) ? top.y : caret.y;
+            }
         }
     }
-    MONITORINFO monitor{};
-    monitor.cbSize = sizeof(monitor);
-    RECT rect{};
-    GetWindowRect(panel, &rect);
-    int width = rect.right - rect.left, height = rect.bottom - rect.top;
-    if (GetMonitorInfoW(MonitorFromPoint(pos, MONITOR_DEFAULTTONEAREST), &monitor)) {
-        const auto& work = monitor.rcWork;
-        width = std::min(width, static_cast<int>(work.right - work.left));
-        height = std::min(height, static_cast<int>(work.bottom - work.top));
-        pos.x = std::clamp(pos.x, work.left, work.right - width);
-        pos.y = std::clamp(pos.y, work.top, work.bottom - height);
-    }
+    place_panel(pos, above_y);
     SetWindowTextW(search, L"");
     refresh();
-    update_status();
-    SetWindowPos(panel, HWND_TOPMOST, pos.x, pos.y, width, height, SWP_NOACTIVATE);
     ShowWindow(panel, SW_SHOW);
     SetForegroundWindow(panel);
     SetFocus(search);
@@ -426,16 +466,62 @@ void navigate(int delta) {
 }
 
 void layout() {
+    if (!search || !list || !status || !clipboard_tab || !pinned_tab) return;
     RECT r{};
     GetClientRect(panel, &r);
-    const int dpi = static_cast<int>(GetDpiForWindow(panel));
+    const int dpi = static_cast<int>(window_dpi(panel));
     const auto s = [dpi](int n) { return MulDiv(n, dpi, 96); };
     const int width = std::max(1, static_cast<int>(r.right) - s(24));
-    MoveWindow(clipboard_tab, s(12), s(8), s(105), s(25), TRUE);
-    MoveWindow(pinned_tab, s(125), s(8), s(90), s(25), TRUE);
-    MoveWindow(search, s(12), s(40), width, s(26), TRUE);
-    MoveWindow(list, s(12), s(74), width, std::max(1, static_cast<int>(r.bottom) - s(133)), TRUE);
-    MoveWindow(status, s(12), std::max(s(46), static_cast<int>(r.bottom) - s(52)), width, s(44), TRUE);
+    const int footer = std::max(s(85), static_cast<int>(r.bottom) - s(56));
+    MoveWindow(clipboard_tab, s(12), s(8), s(115), s(28), TRUE);
+    MoveWindow(pinned_tab, s(135), s(8), s(100), s(28), TRUE);
+    MoveWindow(search, s(12), s(44), width, s(30), TRUE);
+    MoveWindow(list, s(12), s(82), width, std::max(1, footer - s(88)), TRUE);
+    MoveWindow(status, s(12), footer, width, s(48), TRUE);
+}
+
+void update_panel_font(UINT dpi) {
+    if (!list) return;
+    NONCLIENTMETRICSW metrics{};
+    metrics.cbSize = sizeof(metrics);
+    HFONT font{};
+    if (SystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS, sizeof(metrics), &metrics, 0, dpi)) {
+        metrics.lfMessageFont.lfHeight = -MulDiv(11, static_cast<int>(dpi), 72);
+        font = CreateFontIndirectW(&metrics.lfMessageFont);
+    }
+    if (font) {
+        for (HWND child : {search, list, status, clipboard_tab, pinned_tab})
+            SendMessageW(child, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
+        if (panel_font) DeleteObject(panel_font);
+        panel_font = font;
+    }
+    SendMessageW(list, LB_SETITEMHEIGHT, 0, scale(54, dpi));
+    InvalidateRect(list, nullptr, TRUE);
+}
+
+void draw_history_row(const DRAWITEMSTRUCT& row) {
+    if (row.itemID == static_cast<UINT>(-1)) return;
+    const bool selected = (row.itemState & ODS_SELECTED) != 0;
+    const int bg = selected ? COLOR_HIGHLIGHT : COLOR_WINDOW;
+    const int fg = selected ? COLOR_HIGHLIGHTTEXT : COLOR_WINDOWTEXT;
+    FillRect(row.hDC, &row.rcItem, GetSysColorBrush(bg));
+    const int saved = SaveDC(row.hDC);
+    if (!saved) return;
+    if (panel_font) SelectObject(row.hDC, panel_font);
+    SetTextColor(row.hDC, GetSysColor(fg));
+    SetBkMode(row.hDC, TRANSPARENT);
+    RECT text_rect = row.rcItem;
+    const UINT dpi = window_dpi(panel);
+    InflateRect(&text_rect, -scale(9, dpi), -scale(5, dpi));
+    const auto length = SendMessageW(list, LB_GETTEXTLEN, row.itemID, 0);
+    if (length > 0 && length <= 512) {
+        std::wstring label(static_cast<size_t>(length) + 1, L'\0');
+        const auto copied = SendMessageW(list, LB_GETTEXT, row.itemID, reinterpret_cast<LPARAM>(label.data()));
+        if (copied > 0) DrawTextW(row.hDC, label.data(), static_cast<int>(copied), &text_rect,
+            DT_WORDBREAK | DT_END_ELLIPSIS | DT_NOPREFIX | DT_EDITCONTROL);
+    }
+    RestoreDC(row.hDC, saved);
+    if (row.itemState & ODS_FOCUS) DrawFocusRect(row.hDC, &row.rcItem);
 }
 
 LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -449,12 +535,13 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             0, 0, 0, 0, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(pinned_id)), nullptr, nullptr);
         search = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL,
             0, 0, 0, 0, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(search_id)), nullptr, nullptr);
-        list = CreateWindowExW(WS_EX_CLIENTEDGE, L"LISTBOX", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT,
+        list = CreateWindowExW(WS_EX_CLIENTEDGE, L"LISTBOX", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS,
             0, 0, 0, 0, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(list_id)), nullptr, nullptr);
         status = CreateWindowW(L"STATIC", L"", WS_CHILD | WS_VISIBLE, 0, 0, 0, 0, hwnd, nullptr, nullptr, nullptr);
         if (!search || !list || !status || !clipboard_tab || !pinned_tab) return -1;
         for (HWND child : {search, list, status, clipboard_tab, pinned_tab})
             SendMessageW(child, WM_SETFONT, reinterpret_cast<WPARAM>(GetStockObject(DEFAULT_GUI_FONT)), TRUE);
+        update_panel_font(window_dpi(hwnd));
         SendMessageW(search, EM_SETLIMITTEXT, 256, 0);
         SendMessageW(search, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(L"Search clipboard..."));
         refresh();
@@ -462,14 +549,48 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
     case WM_SIZE: layout(); return 0;
+    case WM_MEASUREITEM: {
+        auto* item = reinterpret_cast<MEASUREITEMSTRUCT*>(lp);
+        if (item->CtlID == list_id) { item->itemHeight = scale(54, window_dpi(hwnd)); return TRUE; }
+        break;
+    }
+    case WM_DRAWITEM: {
+        const auto* item = reinterpret_cast<const DRAWITEMSTRUCT*>(lp);
+        if (item->CtlID == list_id) { draw_history_row(*item); return TRUE; }
+        break;
+    }
     case WM_DPICHANGED: {
-        const auto* r = reinterpret_cast<const RECT*>(lp);
-        SetWindowPos(hwnd, nullptr, r->left, r->top, r->right-r->left, r->bottom-r->top, SWP_NOZORDER | SWP_NOACTIVATE);
+        update_panel_font(HIWORD(wp));
+        if (!placing_panel) {
+            RECT r = *reinterpret_cast<const RECT*>(lp);
+            MONITORINFO monitor{};
+            monitor.cbSize = sizeof(monitor);
+            if (GetMonitorInfoW(MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST), &monitor))
+                fit_to_work_area(r, monitor.rcWork);
+            SetWindowPos(hwnd, nullptr, r.left, r.top, r.right-r.left, r.bottom-r.top, SWP_NOZORDER | SWP_NOACTIVATE);
+        }
         layout(); return 0;
+    }
+    case WM_EXITSIZEMOVE: {
+        RECT r{};
+        if (GetWindowRect(hwnd, &r)) {
+            const int dpi = static_cast<int>(window_dpi(hwnd));
+            preferred_width = MulDiv(r.right - r.left, 96, dpi);
+            preferred_height = MulDiv(r.bottom - r.top, 96, dpi);
+        }
+        return 0;
     }
     case WM_GETMINMAXINFO: {
         auto* info = reinterpret_cast<MINMAXINFO*>(lp);
-        info->ptMinTrackSize = {300, 250};
+        const UINT dpi = window_dpi(hwnd);
+        LONG min_width = scale(340, dpi), min_height = scale(280, dpi);
+        MONITORINFO monitor{};
+        monitor.cbSize = sizeof(monitor);
+        if (GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &monitor)) {
+            min_width = std::min(min_width, monitor.rcWork.right - monitor.rcWork.left);
+            min_height = std::min(min_height, monitor.rcWork.bottom - monitor.rcWork.top);
+        }
+        info->ptMinTrackSize = {min_width, min_height};
         return 0;
     }
     case WM_HOTKEY: if (wp == hotkey_id || (wp == winv_id && winv_enabled)) show(); return 0;
@@ -526,6 +647,7 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_CLOSE: DestroyWindow(hwnd); return 0;
     case WM_DESTROY:
+        if (panel_font) { DeleteObject(panel_font); panel_font = nullptr; }
         disable_winv();
         store.stop();
         clear_history(true);
@@ -557,7 +679,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     next_id = static_cast<uint64_t>(history.size()) + 1;
     panel = CreateWindowExW(WS_EX_TOOLWINDOW, wc.lpszClassName, L"RePaste - Clipboard preview",
         WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME,
-        CW_USEDEFAULT, CW_USEDEFAULT, 440, 350, nullptr, nullptr, instance, nullptr);
+        0, 0, default_width, default_height, nullptr, nullptr, instance, nullptr);
     if (!panel) { CloseHandle(mutex); return 1; }
     if (persistent) persistent = store.start(panel, storage_message);
     add_tray();
