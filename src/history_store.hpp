@@ -2,6 +2,7 @@
 #include <windows.h>
 #include <wincrypt.h>
 #include <shlobj.h>
+#include <array>
 #include <condition_variable>
 #include <cstdint>
 #include <cstring>
@@ -12,12 +13,33 @@
 #include <vector>
 
 namespace repaste {
-struct Item { uint64_t id; std::wstring text; bool pinned{}; };
-inline constexpr size_t max_items = 200, max_item_bytes = 256 * 1024, max_history_bytes = 8 * 1024 * 1024;
+// Stable on-disk order, independent of session-specific registered format IDs.
+enum FormatSlot : size_t { html, rtf, png, dibv5, dib, format_count };
+struct Item {
+    uint64_t id{};
+    std::wstring text;
+    bool pinned{};
+    std::array<std::vector<BYTE>, format_count> formats;
+    size_t bytes() const {
+        size_t total = text.size() * sizeof(wchar_t);
+        for (const auto& data : formats) total += data.size();
+        return total;
+    }
+    bool image() const { return !formats[png].empty() || !formats[dibv5].empty() || !formats[dib].empty(); }
+    bool rich() const { return !formats[html].empty() || !formats[rtf].empty(); }
+    void wipe() {
+        if (!text.empty()) SecureZeroMemory(text.data(), text.size() * sizeof(wchar_t));
+        for (auto& data : formats) if (!data.empty()) SecureZeroMemory(data.data(), data.size());
+    }
+};
+inline constexpr size_t max_items = 200, max_item_bytes = 256 * 1024,
+    max_format_bytes = 8 * 1024 * 1024, max_record_bytes = 16 * 1024 * 1024,
+    max_history_bytes = 32 * 1024 * 1024;
 
 class HistoryStore {
-    static constexpr DWORD magic = 0x31504852; // RHP1
-    static constexpr size_t max_plain = max_history_bytes + 8 + max_items * 8;
+    static constexpr DWORD old_magic = 0x31504852; // RHP1
+    static constexpr DWORD magic = 0x32504852; // RHP2
+    static constexpr size_t max_plain = max_history_bytes + 8 + max_items * (8 + format_count * 4);
     static constexpr size_t max_cipher = max_plain + 64 * 1024;
     std::filesystem::path path_;
     std::thread worker_;
@@ -38,7 +60,7 @@ class HistoryStore {
     }
     static std::vector<BYTE> encode(const std::vector<Item>& items) {
         size_t size = 8;
-        for (const auto& item : items) size += 8 + item.text.size() * sizeof(wchar_t);
+        for (const auto& item : items) size += 8 + format_count * 4 + item.bytes();
         std::vector<BYTE> data;
         data.reserve(size);
         append(data, magic);
@@ -49,6 +71,10 @@ class HistoryStore {
             append(data, bytes);
             const auto* ptr = reinterpret_cast<const BYTE*>(item.text.data());
             data.insert(data.end(), ptr, ptr + bytes);
+            for (const auto& format : item.formats) {
+                append(data, static_cast<DWORD>(format.size()));
+                data.insert(data.end(), format.begin(), format.end());
+            }
         }
         return data;
     }
@@ -62,28 +88,40 @@ class HistoryStore {
             return true;
         };
         DWORD version{}, count{};
-        if (!read(version) || version != magic || !read(count) || count > max_items) return false;
+        if (!read(version) || (version != magic && version != old_magic) ||
+            !read(count) || count > max_items) return false;
         std::vector<Item> result;
         result.reserve(count);
         const auto fail = [&]() {
-            for (auto& item : result)
-                if (!item.text.empty()) SecureZeroMemory(item.text.data(), item.text.size() * sizeof(wchar_t));
+            for (auto& item : result) item.wipe();
             return false;
         };
         for (DWORD i = 0; i < count; ++i) {
             DWORD pinned{}, bytes{};
-            if (!read(pinned) || pinned > 1 || !read(bytes) || !bytes ||
+            if (!read(pinned) || pinned > 1 || !read(bytes) ||
                 bytes > max_item_bytes || bytes % sizeof(wchar_t) || bytes > size - pos ||
-                total + bytes > max_history_bytes) return fail();
-            std::wstring text(bytes / sizeof(wchar_t), L'\0');
-            std::memcpy(text.data(), data + pos, bytes);
-            if (text.find(L'\0') != std::wstring::npos) {
-                SecureZeroMemory(text.data(), bytes);
-                return fail();
-            }
-            result.push_back(Item{static_cast<uint64_t>(i) + 1, std::move(text), pinned != 0});
+                (version == old_magic && !bytes)) return fail();
+            result.emplace_back();
+            auto& item = result.back();
+            item.id = static_cast<uint64_t>(i) + 1;
+            item.pinned = pinned != 0;
+            item.text.resize(bytes / sizeof(wchar_t));
+            if (bytes) std::memcpy(item.text.data(), data + pos, bytes);
+            if (item.text.find(L'\0') != std::wstring::npos) return fail();
             pos += bytes;
-            total += bytes;
+            if (version == magic) {
+                for (auto& format : item.formats) {
+                    DWORD length{};
+                    if (!read(length) || length > max_format_bytes || length > size - pos)
+                        return fail();
+                    if (length) format.assign(data + pos, data + pos + length);
+                    pos += length;
+                }
+            }
+            const size_t item_bytes = item.bytes();
+            if (!item_bytes || item_bytes > max_record_bytes || total + item_bytes > max_history_bytes)
+                return fail();
+            total += item_bytes;
         }
         if (pos != size) return fail();
         items = std::move(result);

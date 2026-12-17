@@ -4,6 +4,7 @@
 #include <shellapi.h>
 #include <wtsapi32.h>
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <cwchar>
 #include <iterator>
@@ -31,6 +32,8 @@ std::vector<Item> history;
 uint64_t next_id = 1;
 size_t history_bytes{};
 bool paused{}, pinned_view{}, session_locked{};
+uint64_t pending_plain_id{};
+std::array<UINT, repaste::format_count> clipboard_formats{};
 DWORD last_sequence{};
 UINT exclude_format{}, history_format{}, cloud_format{}, private_format{}, file_group_a{}, file_group_w{};
 HWND panel{}, search{}, list{}, status{}, clipboard_tab{}, pinned_tab{}, target{}, target_focus{};
@@ -97,7 +100,7 @@ void update_status() {
     text += L" | " + std::to_wstring(history.size()) + L" items";
     text += !persistent ? L" (session only)\n" : save_error ? L" (save failed)\n" : L" (local encrypted)\n";
     text += visible.empty() ? L"No items. Copy text or change search."
-                           : L"Enter: paste | Ctrl+Enter: copy | Ctrl+P: pin";
+                           : L"Enter: paste | Shift+Enter: text | Ctrl+Enter: copy";
     SetWindowTextW(status, text.c_str());
 }
 void refresh(uint64_t preferred = 0) {
@@ -109,8 +112,13 @@ void refresh(uint64_t preferred = 0) {
     int selection = 0;
     for (size_t i = 0; i < history.size(); ++i) {
         const auto& item = history[i];
-        if ((pinned_view && !item.pinned) || !repaste::matches(item.text, q)) continue;
+        const wchar_t* type = item.image() ? L"Image" : item.rich() ? L"Formatted text" : L"Text";
+        if ((pinned_view && !item.pinned) ||
+            (!repaste::matches(item.text, q) && !repaste::matches(type, q))) continue;
         std::wstring label = item.pinned ? L"[Pinned] " : L"";
+        if (item.image()) label += L"[Image] ";
+        else if (item.rich()) label += L"[Formatted] ";
+        if (item.text.empty()) label += std::to_wstring((item.bytes() + 1023) / 1024) + L" KiB";
         const size_t count = std::min(item.text.size(), size_t{160});
         label.append(item.text, 0, count);
         for (auto& c : label) if (c == L'\r' || c == L'\n' || c == L'\t') c = L' ';
@@ -129,9 +137,8 @@ void refresh(uint64_t preferred = 0) {
     update_status();
 }
 void erase_item(size_t index) {
-    auto& text = history[index].text;
-    history_bytes -= text.size() * sizeof(wchar_t);
-    if (!text.empty()) SecureZeroMemory(text.data(), text.size() * sizeof(wchar_t));
+    history_bytes -= history[index].bytes();
+    history[index].wipe();
     history.erase(history.begin() + static_cast<std::ptrdiff_t>(index));
 }
 void clear_history(bool all) {
@@ -173,32 +180,33 @@ bool denies_capture(UINT format) {
     GlobalUnlock(handle);
     return deny;
 }
-void record_text(std::wstring text) {
+void record_item(Item item) {
     const auto preferred = IsWindowVisible(panel) ? selected_id() : 0;
-    auto found = std::find_if(history.begin(), history.end(), [&](const Item& item) { return item.text == text; });
+    auto found = std::find_if(history.begin(), history.end(), [&](const Item& old) { return old.text == item.text && old.formats == item.formats; });
     if (found != history.end()) {
         std::rotate(history.begin(), found, found + 1);
-        if (!text.empty()) SecureZeroMemory(text.data(), text.size() * sizeof(wchar_t));
+        item.wipe();
     } else {
-        const size_t bytes = text.size() * sizeof(wchar_t);
+        const size_t bytes = item.bytes();
         size_t pinned_count = 0, pinned_bytes = 0;
-        for (const auto& item : history) if (item.pinned) {
-            ++pinned_count; pinned_bytes += item.text.size() * sizeof(wchar_t);
+        for (const auto& old : history) if (old.pinned) {
+            ++pinned_count; pinned_bytes += old.bytes();
         }
         if (pinned_count >= max_items || pinned_bytes + bytes > max_history_bytes) {
-            if (!text.empty()) SecureZeroMemory(text.data(), text.size() * sizeof(wchar_t));
+            item.wipe();
             notify(L"Pinned items fill the history limit.");
             return;
         }
         while (history.size() >= max_items || history_bytes + bytes > max_history_bytes) {
             const auto evict = std::find_if(history.rbegin(), history.rend(), [](const Item& item) { return !item.pinned; });
             if (evict == history.rend()) {
-                if (!text.empty()) SecureZeroMemory(text.data(), text.size() * sizeof(wchar_t));
+                item.wipe();
                 return;
             }
             erase_item(static_cast<size_t>(std::distance(history.begin(), evict.base()) - 1));
         }
-        history.insert(history.begin(), Item{next_id++, std::move(text), false});
+        item.id = next_id++;
+        history.insert(history.begin(), std::move(item));
         history_bytes += bytes;
     }
     save_history();
@@ -211,31 +219,54 @@ void capture_clipboard() {
     const DWORD sequence = GetClipboardSequenceNumber();
     if (sequence == last_sequence || GetClipboardOwner() == panel) return;
     if (!OpenClipboard(panel)) return;
-    std::wstring text;
+    Item item;
     if (GetClipboardOwner() != panel &&
         !IsClipboardFormatAvailable(CF_HDROP) &&
         !IsClipboardFormatAvailable(file_group_a) && !IsClipboardFormatAvailable(file_group_w) &&
         !IsClipboardFormatAvailable(exclude_format) && !IsClipboardFormatAvailable(private_format) &&
-        !denies_capture(history_format) && !denies_capture(cloud_format) &&
-        IsClipboardFormatAvailable(CF_UNICODETEXT)) {
-        const HANDLE handle = GetClipboardData(CF_UNICODETEXT);
-        const size_t bytes = handle ? GlobalSize(handle) : 0;
-        if (bytes >= sizeof(wchar_t) && bytes <= max_item_bytes + sizeof(wchar_t)) {
-            const auto* data = static_cast<const wchar_t*>(GlobalLock(handle));
-            if (data) {
-                const auto* end = std::wmemchr(data, L'\0', bytes / sizeof(wchar_t));
-                if (end && end != data && static_cast<size_t>(end - data) * sizeof(wchar_t) <= max_item_bytes)
-                    text.assign(data, end);
-                GlobalUnlock(handle);
+        !denies_capture(history_format) && !denies_capture(cloud_format)) {
+        if (IsClipboardFormatAvailable(CF_UNICODETEXT)) {
+            const HANDLE handle = GetClipboardData(CF_UNICODETEXT);
+            const size_t bytes = handle ? GlobalSize(handle) : 0;
+            if (bytes >= sizeof(wchar_t) && bytes <= max_item_bytes + sizeof(wchar_t)) {
+                const auto* data = static_cast<const wchar_t*>(GlobalLock(handle));
+                if (data) {
+                    const auto* end = std::wmemchr(data, L'\0', bytes / sizeof(wchar_t));
+                    if (end && end != data && static_cast<size_t>(end - data) * sizeof(wchar_t) <= max_item_bytes)
+                        item.text.assign(data, end);
+                    GlobalUnlock(handle);
+                }
             }
+        }
+        size_t total = item.bytes();
+        // Copy only known HGLOBAL formats; never interpret or execute rich content.
+        for (size_t i = 0; i < clipboard_formats.size(); ++i) {
+            const UINT format = clipboard_formats[i];
+            if (!format || !IsClipboardFormatAvailable(format)) continue;
+            const HANDLE handle = GetClipboardData(format);
+            size_t bytes = handle ? GlobalSize(handle) : 0;
+            if (!bytes || bytes > repaste::max_format_bytes ||
+                bytes > repaste::max_record_bytes - total) continue;
+            const auto* data = static_cast<const BYTE*>(GlobalLock(handle));
+            if (!data) continue;
+            if (i == repaste::html || i == repaste::rtf) {
+                const auto* end = static_cast<const BYTE*>(std::memchr(data, 0, bytes));
+                bytes = end ? static_cast<size_t>(end - data) + 1 : 0;
+            }
+            if (bytes) {
+                item.formats[i].assign(data, data + bytes);
+                total += bytes;
+            }
+            GlobalUnlock(handle);
         }
     }
     last_sequence = GetClipboardSequenceNumber();
     CloseClipboard();
-    if (!text.empty()) record_text(std::move(text));
+    if (item.bytes()) record_item(std::move(item));
 }
 
 void hide() {
+    pending_plain_id = 0;
     ShowWindow(panel, SW_HIDE);
     if (list) SendMessageW(list, LB_RESETCONTENT, 0, 0);
     visible.clear();
@@ -282,28 +313,52 @@ void show() {
     SetFocus(search);
 }
 
-bool copy_text(const wchar_t* value) {
-    const size_t bytes = (wcslen(value) + 1) * sizeof(wchar_t);
-    HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE, bytes);
-    if (!mem) return false;
-    void* data = GlobalLock(mem);
-    if (!data) { GlobalFree(mem); return false; }
-    std::memcpy(data, value, bytes);
-    GlobalUnlock(mem);
-    if (!OpenClipboard(panel)) { GlobalFree(mem); return false; }
-    const bool ok = EmptyClipboard() && SetClipboardData(CF_UNICODETEXT, mem);
+bool copy_item(const Item& item, bool plain) {
+    // Allocate all representations before replacing the clipboard.
+    std::array<HGLOBAL, repaste::format_count + 1> handles{};
+    const auto free_handles = [&] { for (auto h : handles) if (h) GlobalFree(h); };
+    const auto prepare = [&](size_t index, const void* data, size_t bytes) {
+        handles[index] = GlobalAlloc(GMEM_MOVEABLE, bytes);
+        if (!handles[index]) return false;
+        void* dest = GlobalLock(handles[index]);
+        if (!dest) return false;
+        std::memcpy(dest, data, bytes);
+        GlobalUnlock(handles[index]);
+        return true;
+    };
+    if (!item.text.empty() && !prepare(0, item.text.c_str(), (item.text.size() + 1) * sizeof(wchar_t))) {
+        free_handles(); return false;
+    }
+    if (!plain) for (size_t i = 0; i < item.formats.size(); ++i) {
+        if (!item.formats[i].empty() && (!clipboard_formats[i] ||
+            !prepare(i + 1, item.formats[i].data(), item.formats[i].size()))) {
+            free_handles(); return false;
+        }
+    }
+    if (!OpenClipboard(panel)) { free_handles(); return false; }
+    bool ok = EmptyClipboard() != FALSE;
+    if (ok) {
+        for (size_t i = 0; i < handles.size(); ++i) {
+            if (!handles[i]) continue;
+            const UINT format = i ? clipboard_formats[i - 1] : CF_UNICODETEXT;
+            if (SetClipboardData(format, handles[i])) handles[i] = nullptr;
+            else { ok = false; break; }
+        }
+    }
     CloseClipboard();
-    if (!ok) GlobalFree(mem);
+    free_handles();
     return ok;
 }
 
-void use_selection(bool copy_only) {
+void use_selection(bool copy_only, bool plain = false) {
     const auto index = SendMessageW(list, LB_GETCURSEL, 0, 0);
     if (index < 0 || static_cast<size_t>(index) >= visible.size()) return;
     const HWND old_target = target, old_focus = target_focus;
     const DWORD old_thread = target_thread, old_pid = target_pid;
     const bool was_foreground = GetForegroundWindow() == panel;
-    if (!copy_text(history[visible[static_cast<size_t>(index)]].text.c_str())) {
+    const auto& item = history[visible[static_cast<size_t>(index)]];
+    if (plain && item.text.empty()) { notify(L"No plain text representation."); return; }
+    if (!copy_item(item, plain)) {
         notify(L"Clipboard unavailable. Try again.");
         return;
     }
@@ -315,7 +370,7 @@ void use_selection(bool copy_only) {
         !IsWindow(old_target) || !IsWindow(old_focus) ||
         GetWindowThreadProcessId(old_target, &pid) != old_thread || pid != old_pid) {
         hide();
-        notify(L"Original paste target unavailable. Text copied.");
+        notify(L"Original paste target unavailable. Item copied.");
         return;
     }
     // Request activation while our panel still owns the foreground.
@@ -328,7 +383,7 @@ void use_selection(bool copy_only) {
     if (!activated ||
         !SendMessageTimeoutW(old_target, WM_NULL, 0, 0,
                              SMTO_ABORTIFHUNG | SMTO_BLOCK | SMTO_ERRORONEXIT, 150, &ignored)) {
-        notify(L"Could not activate original window. Text copied.");
+        notify(L"Could not activate original window. Item copied.");
         return;
     }
     GUITHREADINFO gui{};
@@ -336,7 +391,7 @@ void use_selection(bool copy_only) {
     if (GetForegroundWindow() != old_target ||
         GetWindowThreadProcessId(old_target, &pid) != old_thread || pid != old_pid ||
         !GetGUIThreadInfo(old_thread, &gui) || gui.hwndFocus != old_focus) {
-        notify(L"Original focus not restored. Text copied.");
+        notify(L"Original focus not restored. Item copied.");
         return;
     }
     if (GetClipboardSequenceNumber() != sequence || GetClipboardOwner() != panel) {
@@ -345,7 +400,7 @@ void use_selection(bool copy_only) {
     }
     for (int key : {VK_CONTROL, VK_SHIFT, VK_MENU, VK_LWIN, VK_RWIN}) {
         if (GetAsyncKeyState(key) & 0x8000) {
-            notify(L"Modifier key still held. Text copied.");
+            notify(L"Modifier key still held. Item copied.");
             return;
         }
     }
@@ -360,7 +415,7 @@ void use_selection(bool copy_only) {
     input[2].ki.wVk = 'V'; input[2].ki.dwFlags = KEYEVENTF_KEYUP;
     input[3].ki.wVk = VK_CONTROL; input[3].ki.dwFlags = KEYEVENTF_KEYUP;
     if (SendInput(ARRAYSIZE(input), input, sizeof(INPUT)) != ARRAYSIZE(input))
-        notify(L"Automatic paste not confirmed. Text remains on clipboard.");
+        notify(L"Automatic paste not confirmed. Item remains on clipboard.");
 }
 
 void navigate(int delta) {
@@ -498,7 +553,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     wc.lpszClassName = L"RePastePhase0";
     if (!RegisterClassW(&wc)) { CloseHandle(mutex); return 1; }
     persistent = store.open(history);
-    for (const auto& item : history) history_bytes += item.text.size() * sizeof(wchar_t);
+    for (const auto& item : history) history_bytes += item.bytes();
     next_id = static_cast<uint64_t>(history.size()) + 1;
     panel = CreateWindowExW(WS_EX_TOOLWINDOW, wc.lpszClassName, L"RePaste - Clipboard preview",
         WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME,
@@ -514,6 +569,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     private_format = RegisterClipboardFormatW(L"Clipboard Viewer Ignore");
     file_group_a = RegisterClipboardFormatW(L"FileGroupDescriptor");
     file_group_w = RegisterClipboardFormatW(L"FileGroupDescriptorW");
+    clipboard_formats = {RegisterClipboardFormatW(L"HTML Format"), RegisterClipboardFormatW(L"Rich Text Format"),
+                         RegisterClipboardFormatW(L"PNG"), CF_DIBV5, CF_DIB};
     last_sequence = GetClipboardSequenceNumber();
     listening = exclude_format && history_format && cloud_format && private_format &&
         file_group_a && file_group_w && AddClipboardFormatListener(panel);
@@ -526,12 +583,26 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     MSG msg{};
     int result{};
     while ((result = GetMessageW(&msg, nullptr, 0, 0)) > 0) {
-        if (msg.message == WM_IME_STARTCOMPOSITION) ime_active = true;
+        if (msg.message == WM_IME_STARTCOMPOSITION) { ime_active = true; pending_plain_id = 0; }
+        // Only Shift+Enter waits for Shift release; normal Enter remains immediate.
+        if (msg.message == WM_KEYUP && msg.wParam == VK_SHIFT && pending_plain_id &&
+            !(GetAsyncKeyState(VK_SHIFT) & 0x8000)) {
+            const auto id = pending_plain_id;
+            pending_plain_id = 0;
+            if (GetForegroundWindow() == panel && selected_id() == id && !ime_active)
+                use_selection(false, true);
+            continue;
+        }
         if (msg.message == WM_IME_ENDCOMPOSITION) ime_active = false;
         if (msg.message == WM_KEYDOWN && IsWindowVisible(panel) &&
             (msg.hwnd == search || msg.hwnd == list || msg.hwnd == panel) && !ime_active) {
+            if (msg.wParam != VK_RETURN && msg.wParam != VK_SHIFT) pending_plain_id = 0;
             if (msg.wParam == VK_ESCAPE) { if (!query().empty()) SetWindowTextW(search, L""); else hide(); continue; }
-            if (msg.wParam == VK_RETURN) { use_selection(down(VK_CONTROL)); continue; }
+            if (msg.wParam == VK_RETURN) {
+                if (down(VK_SHIFT) && !down(VK_CONTROL)) pending_plain_id = selected_id();
+                else { pending_plain_id = 0; use_selection(down(VK_CONTROL)); }
+                continue;
+            }
             if (msg.hwnd == search && (msg.wParam == VK_UP || msg.wParam == VK_DOWN)) {
                 navigate(msg.wParam == VK_UP ? -1 : 1); continue;
             }
