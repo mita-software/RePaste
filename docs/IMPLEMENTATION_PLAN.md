@@ -25,8 +25,8 @@ Use focused tests for deduplication, retention, search, backup integrity/migrati
 
 ## Progress / handoff
 
-- Current phase: pre-implementation; Phase 0 next.
-- Completed: initial repository documentation, product specification and agent instructions. No code or workflows implemented.
-- Build/tests: not run; no application exists yet.
-- Open validation: Phase 0 gate above, especially Windows 10 Hello, reserved hotkeys, encrypted indexing, PIN/recovery and provider credentials/licensing.
-- Next action: begin Phase 0 with a minimal prototype and build configuration. Update this section at work-package completion with actual commit/build/test evidence and next action.
+- Current phase: Phase 0, first native prototype slice; gate remains open.
+- Added: CMake/MSVC x64 Release configuration, standard Windows CI, synthetic sample search tests, native tray/panel, ordinary Ctrl+Alt+V hotkey, clipboard event counter and sample-only copy/paste attempt.
+- Deliberate limits: no real clipboard capture or storage, no reserved key hook, no secret handling. Native controls and VS generator first; Direct2D and Ninja only if justified by measurements. Input/focus safety, IME and DPI behavior require desktop validation.
+- Build/tests: CI configured; results not yet verified. No Windows desktop validation or performance measurements completed.
+- Next: inspect CI, correct build errors if any, then validate sample panel on Windows 10/11; measure latency/idle resources and investigate reserved shortcuts, private-format-aware clipboard capture, encrypted search/storage, Hello/PIN/recovery and provider licensing before the Phase 0 gate. Do not advance to Phase 1 yet.

@@ -8,4 +8,16 @@ Targets Windows 10 22H2 and Windows 11 (x64 initially). Responsiveness comes fir
 - [Implementation plan](docs/IMPLEMENTATION_PLAN.md)
 - [AI agent instructions](AGENTS.md)
 
-Status: pre-implementation. No executable, installer or build workflow is available yet. Distribution is planned through GitHub Releases using standard free GitHub-hosted Windows runners.
+## Phase 0 prototype
+
+Development-only. No real clipboard contents are captured, logged or persisted; the listener only counts change notifications. The panel displays synthetic samples. No secrets, reserved-key hooks, installer or production storage yet.
+
+Build prerequisites: Visual Studio 2022 with Desktop development with C++, Windows SDK, CMake 3.25+ and Git. From a terminal in the repository:
+
+    cmake --preset windows-x64
+    cmake --build --preset release
+    ctest --preset release
+
+Run `build/windows-x64/Release/RePaste.exe`. Open via Ctrl+Alt+V or tray, type to filter, navigate with arrows, Enter to attempt sample paste or Ctrl+Enter to copy. Esc clears/closes. Use the tray menu to exit. Test only in a disposable editor: pasting replaces system clipboard contents. Reserved Windows shortcuts remain untouched. The prototype uses the VS generator to avoid a separate Ninja/MSVC environment bootstrap.
+
+No release or installer is published. GitHub CI uses standard Windows runners without uploaded artifacts or cache.
