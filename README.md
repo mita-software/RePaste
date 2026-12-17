@@ -20,4 +20,4 @@ Build prerequisites: Visual Studio 2022 with Desktop development with C++, Windo
 
 Run `build/windows-x64/Release/RePaste.exe`. Open via Ctrl+Alt+V or tray, type to filter, navigate with arrows, Enter to attempt sample paste or Ctrl+Enter to copy. Esc clears/closes. Use the tray menu to exit. Test only in a disposable editor: pasting replaces system clipboard contents. Reserved Windows shortcuts remain untouched. The prototype uses the VS generator to avoid a separate Ninja/MSVC environment bootstrap.
 
-No release or installer is published. GitHub CI uses standard Windows runners without uploaded artifacts or cache.
+For desktop testing without build tools, a maintainer may run the `Phase 0 preview` workflow on `main` with explicit public-preview approval. It rebuilds and tests before publishing `RePaste.exe` and `SHA256SUMS.txt` to the `v0.0.1-preview` pre-release. Existing preview tags are not overwritten. The binary is unsigned and is not an installer or a production release. GitHub CI uses standard Windows runners without uploaded artifacts or cache.
