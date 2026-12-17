@@ -1,0 +1,6 @@
+#pragma once
+#define IDD_CLIPBOARD_SETTINGS 201
+#define IDC_COUNT 1001
+#define IDC_STORAGE 1002
+#define IDC_THUMBNAILS 1003
+#define IDC_EXCLUSIONS 1004

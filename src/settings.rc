@@ -1,0 +1,19 @@
+#include <windows.h>
+#include "resource.h"
+
+IDD_CLIPBOARD_SETTINGS DIALOGEX 0, 0, 275, 190
+STYLE DS_SETFONT | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Clipboard settings"
+FONT 9, "Segoe UI"
+BEGIN
+    LTEXT "Unpinned item limit (1-200):", -1, 10, 12, 170, 12
+    EDITTEXT IDC_COUNT, 200, 10, 64, 14, ES_NUMBER | ES_AUTOHSCROLL | WS_TABSTOP
+    LTEXT "Unpinned storage limit in MiB (1-32):", -1, 10, 34, 185, 12
+    EDITTEXT IDC_STORAGE, 200, 32, 64, 14, ES_NUMBER | ES_AUTOHSCROLL | WS_TABSTOP
+    CONTROL "Show image thumbnails", IDC_THUMBNAILS, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 10, 56, 200, 14
+    LTEXT "Excluded applications (one executable name per line):", -1, 10, 80, 255, 12
+    EDITTEXT IDC_EXCLUSIONS, 10, 95, 254, 48, ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN | WS_VSCROLL | WS_TABSTOP
+    LTEXT "Limits preserve pins. Reducing limits removes old unpinned items.", -1, 10, 148, 254, 18
+    DEFPUSHBUTTON "Save", IDOK, 156, 172, 50, 14
+    PUSHBUTTON "Cancel", IDCANCEL, 214, 172, 50, 14
+END

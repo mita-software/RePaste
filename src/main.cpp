@@ -15,11 +15,14 @@
 #include "search.hpp"
 #include "history_store.hpp"
 #include "winv_hook.hpp"
+#include "thumbnail.hpp"
+#include "settings.hpp"
+#include "resource.h"
 
 namespace {
-constexpr UINT tray_message = WM_APP + 1, storage_message = WM_APP + 2, winv_message = WM_APP + 3;
+constexpr UINT tray_message = WM_APP + 1, storage_message = WM_APP + 2, winv_message = WM_APP + 3, thumbnail_message = WM_APP + 4;
 constexpr int hotkey_id = 1, search_id = 2, list_id = 3, winv_id = 4;
-constexpr UINT open_id = 101, exit_id = 102, pause_id = 103, clear_id = 104, replace_id = 105;
+constexpr UINT open_id = 101, exit_id = 102, pause_id = 103, clear_id = 104, replace_id = 105, settings_id = 106;
 constexpr int clipboard_id = 5, pinned_id = 6;
 using repaste::Item;
 using repaste::max_items;
@@ -27,6 +30,11 @@ using repaste::max_item_bytes;
 using repaste::max_history_bytes;
 repaste::HistoryStore store;
 repaste::WinVHook winv_hook;
+repaste::ThumbnailWorker thumbnail_worker;
+std::vector<repaste::Thumbnail> thumbnails;
+repaste::Settings settings;
+std::vector<std::wstring> excluded_apps;
+bool settings_unreadable{};
 bool persistent{}, save_error{}, winv_registered{}, winv_enabled{};
 std::vector<Item> history;
 uint64_t next_id = 1;
@@ -100,7 +108,7 @@ uint64_t selected_id() {
 }
 void update_status() {
     if (!status) return;
-    std::wstring text = paused ? L"Monitoring paused" : L"Monitoring active";
+    std::wstring text = settings_unreadable ? L"Monitoring blocked: settings" : paused ? L"Monitoring paused" : L"Monitoring active";
     text += L" | " + std::to_wstring(history.size()) + L" items";
     text += !persistent ? L" (session only)\n" : save_error ? L" (save failed)\n" : L" (local encrypted)\n";
     text += visible.empty() ? L"No items. Copy text or change search."
@@ -141,9 +149,22 @@ void refresh(uint64_t preferred = 0) {
     update_status();
 }
 void erase_item(size_t index) {
+    const auto id = history[index].id;
+    for (auto it=thumbnails.begin(); it!=thumbnails.end(); ++it) if (it->id==id) {
+        if (!it->pixels.empty()) SecureZeroMemory(it->pixels.data(),it->pixels.size());
+        thumbnails.erase(it); break;
+    }
     history_bytes -= history[index].bytes();
     history[index].wipe();
     history.erase(history.begin() + static_cast<std::ptrdiff_t>(index));
+}
+void enforce_limits() {
+    size_t count=0, bytes=0;
+    for (const auto& item:history) if (!item.pinned) { ++count; bytes+=item.bytes(); }
+    const size_t budget=size_t(settings.megabytes)*1024*1024;
+    for (size_t i=history.size(); i>0 && (count>settings.count || bytes>budget); --i) {
+        if (!history[i-1].pinned) { --count; bytes-=history[i-1].bytes(); erase_item(i-1); }
+    }
 }
 void clear_history(bool all) {
     visible.clear();
@@ -163,8 +184,10 @@ void pin_selection() {
     if (index < 0 || static_cast<size_t>(index) >= visible.size()) return;
     auto& item = history[visible[static_cast<size_t>(index)]];
     item.pinned = !item.pinned;
+    const auto id = item.id;
+    enforce_limits();
     save_history();
-    refresh(item.id);
+    refresh(id);
 }
 void delete_selection() {
     const auto index = SendMessageW(list, LB_GETCURSEL, 0, 0);
@@ -192,6 +215,7 @@ void record_item(Item item) {
         item.wipe();
     } else {
         const size_t bytes = item.bytes();
+        if (bytes > size_t(settings.megabytes)*1024*1024) { item.wipe(); return; }
         size_t pinned_count = 0, pinned_bytes = 0;
         for (const auto& old : history) if (old.pinned) {
             ++pinned_count; pinned_bytes += old.bytes();
@@ -213,18 +237,19 @@ void record_item(Item item) {
         history.insert(history.begin(), std::move(item));
         history_bytes += bytes;
     }
+    enforce_limits();
     save_history();
     if (IsWindowVisible(panel)) refresh(preferred);
     else visible.clear();
 }
 void capture_clipboard() {
-    if (paused || session_locked || !exclude_format || !history_format || !cloud_format ||
+    if (paused || settings_unreadable || session_locked || !exclude_format || !history_format || !cloud_format ||
         !private_format || !file_group_a || !file_group_w) return;
     const DWORD sequence = GetClipboardSequenceNumber();
     if (sequence == last_sequence || GetClipboardOwner() == panel) return;
     if (!OpenClipboard(panel)) return;
     Item item;
-    if (GetClipboardOwner() != panel &&
+    if (GetClipboardOwner() != panel && !repaste::excluded_owner(GetClipboardOwner(),excluded_apps) &&
         !IsClipboardFormatAvailable(CF_HDROP) &&
         !IsClipboardFormatAvailable(file_group_a) && !IsClipboardFormatAvailable(file_group_w) &&
         !IsClipboardFormatAvailable(exclude_format) && !IsClipboardFormatAvailable(private_format) &&
@@ -513,6 +538,27 @@ void draw_history_row(const DRAWITEMSTRUCT& row) {
     RECT text_rect = row.rcItem;
     const UINT dpi = window_dpi(panel);
     InflateRect(&text_rect, -scale(9, dpi), -scale(5, dpi));
+    if (settings.thumbnails && row.itemID < visible.size()) {
+        const auto& item=history[visible[row.itemID]];
+        if (item.image()) {
+            const auto found=std::find_if(thumbnails.begin(),thumbnails.end(),[&](const auto& t){return t.id==item.id;});
+            const int box=scale(44,dpi);
+            if (found==thumbnails.end()) thumbnail_worker.request(item,panel,thumbnail_message);
+            else if (!found->pixels.empty()) {
+                const int w=std::max(1,MulDiv(box,static_cast<int>(found->width),static_cast<int>(std::max(found->width,found->height))));
+                const int h=std::max(1,MulDiv(box,static_cast<int>(found->height),static_cast<int>(std::max(found->width,found->height))));
+                BITMAPINFO info{};
+                info.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);
+                info.bmiHeader.biWidth=static_cast<LONG>(found->width);
+                info.bmiHeader.biHeight=-static_cast<LONG>(found->height);
+                info.bmiHeader.biPlanes=1; info.bmiHeader.biBitCount=32; info.bmiHeader.biCompression=BI_RGB;
+                StretchDIBits(row.hDC,text_rect.left+(box-w)/2,text_rect.top+(box-h)/2,w,h,
+                    0,0,static_cast<int>(found->width),static_cast<int>(found->height),
+                    found->pixels.data(),&info,DIB_RGB_COLORS,SRCCOPY);
+            }
+            text_rect.left += box+scale(8,dpi);
+        }
+    }
     const auto length = SendMessageW(list, LB_GETTEXTLEN, row.itemID, 0);
     if (length > 0 && length <= 512) {
         std::wstring label(static_cast<size_t>(length) + 1, L'\0');
@@ -522,6 +568,44 @@ void draw_history_row(const DRAWITEMSTRUCT& row) {
     }
     RestoreDC(row.hDC, saved);
     if (row.itemState & ODS_FOCUS) DrawFocusRect(row.hDC, &row.rcItem);
+}
+
+INT_PTR CALLBACK settings_proc(HWND hwnd,UINT msg,WPARAM wp,LPARAM) {
+    if (msg==WM_INITDIALOG) {
+        SetDlgItemInt(hwnd,IDC_COUNT,settings.count,FALSE);
+        SetDlgItemInt(hwnd,IDC_STORAGE,settings.megabytes,FALSE);
+        CheckDlgButton(hwnd,IDC_THUMBNAILS,settings.thumbnails?BST_CHECKED:BST_UNCHECKED);
+        SendDlgItemMessageW(hwnd,IDC_EXCLUSIONS,EM_SETLIMITTEXT,4096,0);
+        SetDlgItemTextW(hwnd,IDC_EXCLUSIONS,settings.exclusions.c_str());
+        return TRUE;
+    }
+    if (msg==WM_COMMAND && LOWORD(wp)==IDCANCEL) { EndDialog(hwnd,IDCANCEL); return TRUE; }
+    if (msg==WM_COMMAND && LOWORD(wp)==IDOK) {
+        BOOL count_ok{},storage_ok{};
+        repaste::Settings next;
+        next.count=GetDlgItemInt(hwnd,IDC_COUNT,&count_ok,FALSE);
+        next.megabytes=GetDlgItemInt(hwnd,IDC_STORAGE,&storage_ok,FALSE);
+        next.thumbnails=IsDlgButtonChecked(hwnd,IDC_THUMBNAILS)==BST_CHECKED;
+        wchar_t names[4097]{};
+        GetDlgItemTextW(hwnd,IDC_EXCLUSIONS,names,4097);
+        next.exclusions=names;
+        if (!count_ok || !storage_ok || !repaste::valid_settings(next)) {
+            MessageBoxW(hwnd,L"Enter item and storage limits within the displayed ranges.",L"RePaste",MB_OK|MB_ICONWARNING);
+            return TRUE;
+        }
+        if (!repaste::save_settings(next)) {
+            MessageBoxW(hwnd,L"Could not save encrypted preferences.",L"RePaste",MB_OK|MB_ICONWARNING);
+            return TRUE;
+        }
+        settings=std::move(next);
+        excluded_apps=repaste::exclusion_names(settings.exclusions);
+        settings_unreadable=false;
+        enforce_limits();
+        save_history();
+        EndDialog(hwnd,IDOK);
+        return TRUE;
+    }
+    return FALSE;
 }
 
 LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -595,6 +679,19 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_HOTKEY: if (wp == hotkey_id || (wp == winv_id && winv_enabled)) show(); return 0;
     case winv_message: if (winv_enabled) show(); return 0;
+    case thumbnail_message: {
+        auto image=thumbnail_worker.take();
+        if (image && std::any_of(history.begin(),history.end(),[&](const auto& item){return item.id==image->id;})) {
+            if (thumbnails.size()>=48) {
+                auto& first=thumbnails.front();
+                if (!first.pixels.empty()) SecureZeroMemory(first.pixels.data(),first.pixels.size());
+                thumbnails.erase(thumbnails.begin());
+            }
+            thumbnails.push_back(std::move(*image));
+        }
+        if (IsWindowVisible(hwnd)) InvalidateRect(list,nullptr,FALSE);
+        return 0;
+    }
     case storage_message:
         if (!wp && !save_error) notify(L"History could not be saved. Previous encrypted file preserved.");
         save_error = !wp;
@@ -622,6 +719,7 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 AppendMenuW(menu, MF_STRING, open_id, L"Open RePaste");
                 AppendMenuW(menu, MF_STRING, pause_id, paused ? L"Resume monitoring" : L"Pause monitoring");
                 AppendMenuW(menu, MF_STRING, clear_id, L"Clear unpinned history");
+                AppendMenuW(menu, MF_STRING, settings_id, L"Clipboard settings...");
                 AppendMenuW(menu, MF_STRING | (winv_enabled ? MF_CHECKED : MF_UNCHECKED), replace_id, L"Replace Win+V (this session)");
                 AppendMenuW(menu, MF_STRING, exit_id, L"Exit");
                 SetForegroundWindow(hwnd);
@@ -640,6 +738,10 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     update_status();
                 }
                 if (cmd == clear_id) clear_history(false);
+                if (cmd == settings_id) {
+                    hide();
+                    DialogBoxParamW(GetModuleHandleW(nullptr),MAKEINTRESOURCEW(IDD_CLIPBOARD_SETTINGS),nullptr,settings_proc,0);
+                }
                 if (cmd == replace_id) toggle_winv();
                 if (cmd == exit_id) DestroyWindow(hwnd);
             }
@@ -649,6 +751,7 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_DESTROY:
         if (panel_font) { DeleteObject(panel_font); panel_font = nullptr; }
         disable_winv();
+        thumbnail_worker.stop();
         store.stop();
         clear_history(true);
         if (hotkey_registered) UnregisterHotKey(hwnd, hotkey_id);
@@ -674,9 +777,12 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
     wc.lpszClassName = L"RePastePhase0";
     if (!RegisterClassW(&wc)) { CloseHandle(mutex); return 1; }
+    settings_unreadable = !repaste::load_settings(settings);
+    excluded_apps = repaste::exclusion_names(settings.exclusions);
     persistent = store.open(history);
     for (const auto& item : history) history_bytes += item.bytes();
     next_id = static_cast<uint64_t>(history.size()) + 1;
+    if (!settings_unreadable) enforce_limits();
     panel = CreateWindowExW(WS_EX_TOOLWINDOW, wc.lpszClassName, L"RePaste - Clipboard preview",
         WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME,
         0, 0, default_width, default_height, nullptr, nullptr, instance, nullptr);
@@ -684,6 +790,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     if (persistent) persistent = store.start(panel, storage_message);
     add_tray();
     if (!persistent) notify(L"Encrypted storage unavailable. Existing file preserved; session-only history.");
+    if (settings_unreadable) notify(L"Preferences unavailable. Monitoring disabled until settings are saved.");
     hotkey_registered = RegisterHotKey(panel, hotkey_id, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'V') != FALSE;
     exclude_format = RegisterClipboardFormatW(L"ExcludeClipboardContentFromMonitorProcessing");
     history_format = RegisterClipboardFormatW(L"CanIncludeInClipboardHistory");
