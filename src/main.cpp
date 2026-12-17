@@ -12,14 +12,21 @@
 #include <string>
 #include <vector>
 #include "search.hpp"
+#include "history_store.hpp"
+#include "winv_hook.hpp"
 
 namespace {
-constexpr UINT tray_message = WM_APP + 1;
-constexpr int hotkey_id = 1, search_id = 2, list_id = 3;
-constexpr UINT open_id = 101, exit_id = 102, pause_id = 103, clear_id = 104;
+constexpr UINT tray_message = WM_APP + 1, storage_message = WM_APP + 2, winv_message = WM_APP + 3;
+constexpr int hotkey_id = 1, search_id = 2, list_id = 3, winv_id = 4;
+constexpr UINT open_id = 101, exit_id = 102, pause_id = 103, clear_id = 104, replace_id = 105;
 constexpr int clipboard_id = 5, pinned_id = 6;
-constexpr size_t max_items = 200, max_item_bytes = 256 * 1024, max_history_bytes = 8 * 1024 * 1024;
-struct Item { uint64_t id; std::wstring text; bool pinned{}; };
+using repaste::Item;
+using repaste::max_items;
+using repaste::max_item_bytes;
+using repaste::max_history_bytes;
+repaste::HistoryStore store;
+repaste::WinVHook winv_hook;
+bool persistent{}, save_error{}, winv_registered{}, winv_enabled{};
 std::vector<Item> history;
 uint64_t next_id = 1;
 size_t history_bytes{};
@@ -29,7 +36,6 @@ UINT exclude_format{}, history_format{}, cloud_format{}, private_format{}, file_
 HWND panel{}, search{}, list{}, status{}, clipboard_tab{}, pinned_tab{}, target{}, target_focus{};
 DWORD target_thread{}, target_pid{};
 UINT taskbar_created{};
-unsigned long long clipboard_events{};
 bool registered{}, listening{}, session_registered{}, hotkey_registered{}, ime_active{};
 std::vector<size_t> visible;
 NOTIFYICONDATAW tray{};
@@ -46,6 +52,20 @@ void notify(const wchar_t* message) {
     Shell_NotifyIconW(NIM_MODIFY, &n);
 }
 
+void disable_winv() {
+    if (winv_registered) UnregisterHotKey(panel, winv_id);
+    else winv_hook.stop();
+    winv_registered = winv_enabled = false;
+}
+void toggle_winv() {
+    if (winv_enabled) { disable_winv(); return; }
+    winv_registered = RegisterHotKey(panel, winv_id, MOD_WIN | MOD_NOREPEAT, 'V') != FALSE;
+    winv_enabled = winv_registered || winv_hook.start(panel, winv_message);
+    if (!winv_enabled) notify(L"Win+V unavailable. Ctrl+Alt+V still works.");
+}
+void save_history() {
+    if (persistent) store.queue(history);
+}
 void add_tray() {
     tray = {};
     tray.cbSize = sizeof(tray);
@@ -74,7 +94,8 @@ uint64_t selected_id() {
 void update_status() {
     if (!status) return;
     std::wstring text = paused ? L"Monitoring paused" : L"Monitoring active";
-    text += L" | " + std::to_wstring(history.size()) + L" items (session only)\n";
+    text += L" | " + std::to_wstring(history.size()) + L" items";
+    text += !persistent ? L" (session only)\n" : save_error ? L" (save failed)\n" : L" (local encrypted)\n";
     text += visible.empty() ? L"No items. Copy text or change search."
                            : L"Enter: paste | Ctrl+Enter: copy | Ctrl+P: pin";
     SetWindowTextW(status, text.c_str());
@@ -117,6 +138,7 @@ void clear_history(bool all) {
     visible.clear();
     for (size_t i = history.size(); i > 0; --i)
         if (all || !history[i - 1].pinned) erase_item(i - 1);
+    if (!all) save_history();
     if (IsWindowVisible(panel)) refresh();
 }
 void set_view(bool pinned) {
@@ -130,12 +152,14 @@ void pin_selection() {
     if (index < 0 || static_cast<size_t>(index) >= visible.size()) return;
     auto& item = history[visible[static_cast<size_t>(index)]];
     item.pinned = !item.pinned;
+    save_history();
     refresh(item.id);
 }
 void delete_selection() {
     const auto index = SendMessageW(list, LB_GETCURSEL, 0, 0);
     if (index < 0 || static_cast<size_t>(index) >= visible.size()) return;
     erase_item(visible[static_cast<size_t>(index)]);
+    save_history();
     refresh();
 }
 // Present but unreadable policy values are conservatively excluded.
@@ -157,6 +181,15 @@ void record_text(std::wstring text) {
         if (!text.empty()) SecureZeroMemory(text.data(), text.size() * sizeof(wchar_t));
     } else {
         const size_t bytes = text.size() * sizeof(wchar_t);
+        size_t pinned_count = 0, pinned_bytes = 0;
+        for (const auto& item : history) if (item.pinned) {
+            ++pinned_count; pinned_bytes += item.text.size() * sizeof(wchar_t);
+        }
+        if (pinned_count >= max_items || pinned_bytes + bytes > max_history_bytes) {
+            if (!text.empty()) SecureZeroMemory(text.data(), text.size() * sizeof(wchar_t));
+            notify(L"Pinned items fill the history limit.");
+            return;
+        }
         while (history.size() >= max_items || history_bytes + bytes > max_history_bytes) {
             const auto evict = std::find_if(history.rbegin(), history.rend(), [](const Item& item) { return !item.pinned; });
             if (evict == history.rend()) {
@@ -168,6 +201,7 @@ void record_text(std::wstring text) {
         history.insert(history.begin(), Item{next_id++, std::move(text), false});
         history_bytes += bytes;
     }
+    save_history();
     if (IsWindowVisible(panel)) refresh(preferred);
     else visible.clear();
 }
@@ -210,6 +244,7 @@ void hide() {
 }
 
 void show() {
+    if (session_locked) return;
     if (IsWindowVisible(panel)) { hide(); return; }
     target = GetForegroundWindow();
     target_focus = nullptr;
@@ -382,7 +417,13 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         info->ptMinTrackSize = {300, 250};
         return 0;
     }
-    case WM_HOTKEY: if (wp == hotkey_id) show(); return 0;
+    case WM_HOTKEY: if (wp == hotkey_id || (wp == winv_id && winv_enabled)) show(); return 0;
+    case winv_message: if (winv_enabled) show(); return 0;
+    case storage_message:
+        if (!wp && !save_error) notify(L"History could not be saved. Previous encrypted file preserved.");
+        save_error = !wp;
+        update_status();
+        return 0;
     case WM_CLIPBOARDUPDATE: capture_clipboard(); return 0;
     case WM_WTSSESSION_CHANGE:
         if (wp == WTS_SESSION_LOCK) { session_locked = true; hide(); }
@@ -405,6 +446,7 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 AppendMenuW(menu, MF_STRING, open_id, L"Open RePaste");
                 AppendMenuW(menu, MF_STRING, pause_id, paused ? L"Resume monitoring" : L"Pause monitoring");
                 AppendMenuW(menu, MF_STRING, clear_id, L"Clear unpinned history");
+                AppendMenuW(menu, MF_STRING | (winv_enabled ? MF_CHECKED : MF_UNCHECKED), replace_id, L"Replace Win+V (this session)");
                 AppendMenuW(menu, MF_STRING, exit_id, L"Exit");
                 SetForegroundWindow(hwnd);
                 const UINT cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY, p.x, p.y, 0, hwnd, nullptr);
@@ -422,12 +464,15 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     update_status();
                 }
                 if (cmd == clear_id) clear_history(false);
+                if (cmd == replace_id) toggle_winv();
                 if (cmd == exit_id) DestroyWindow(hwnd);
             }
         }
         return 0;
     case WM_CLOSE: DestroyWindow(hwnd); return 0;
     case WM_DESTROY:
+        disable_winv();
+        store.stop();
         clear_history(true);
         if (hotkey_registered) UnregisterHotKey(hwnd, hotkey_id);
         if (listening) RemoveClipboardFormatListener(hwnd);
@@ -452,11 +497,16 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
     wc.lpszClassName = L"RePastePhase0";
     if (!RegisterClassW(&wc)) { CloseHandle(mutex); return 1; }
+    persistent = store.open(history);
+    for (const auto& item : history) history_bytes += item.text.size() * sizeof(wchar_t);
+    next_id = static_cast<uint64_t>(history.size()) + 1;
     panel = CreateWindowExW(WS_EX_TOOLWINDOW, wc.lpszClassName, L"RePaste - Clipboard preview",
         WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME,
         CW_USEDEFAULT, CW_USEDEFAULT, 440, 350, nullptr, nullptr, instance, nullptr);
     if (!panel) { CloseHandle(mutex); return 1; }
+    if (persistent) persistent = store.start(panel, storage_message);
     add_tray();
+    if (!persistent) notify(L"Encrypted storage unavailable. Existing file preserved; session-only history.");
     hotkey_registered = RegisterHotKey(panel, hotkey_id, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'V') != FALSE;
     exclude_format = RegisterClipboardFormatW(L"ExcludeClipboardContentFromMonitorProcessing");
     history_format = RegisterClipboardFormatW(L"CanIncludeInClipboardHistory");
