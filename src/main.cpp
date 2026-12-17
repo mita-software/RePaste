@@ -14,6 +14,15 @@ namespace {
 constexpr UINT tray_message = WM_APP + 1;
 constexpr int hotkey_id = 1, search_id = 2, list_id = 3;
 constexpr UINT open_id = 101, exit_id = 102;
+constexpr UINT_PTR paste_timer = 1;
+constexpr UINT paste_delay_ms = 60;
+struct PasteTarget {
+    HWND window{}, focus{};
+    DWORD thread{}, pid{}, clipboard_sequence{};
+};
+PasteTarget pending{};
+bool enter_armed{}, enter_copy_only{};
+const wchar_t* last_paste = L"Not attempted";
 constexpr std::array<const wchar_t*, 5> samples{
     L"RePaste prototype: sample text",
     L"cmake --build --preset release",
@@ -30,6 +39,19 @@ std::vector<size_t> visible;
 NOTIFYICONDATAW tray{};
 
 bool down(int key) { return (GetKeyState(key) & 0x8000) != 0; }
+bool physically_down(int key) { return (GetAsyncKeyState(key) & 0x8000) != 0; }
+
+void cancel_pending() {
+    if (panel) KillTimer(panel, paste_timer);
+    pending = {};
+}
+
+bool same_target(const PasteTarget& t) {
+    DWORD pid{};
+    return t.window && t.focus && t.window != panel &&
+        IsWindow(t.window) && IsWindow(t.focus) &&
+        GetWindowThreadProcessId(t.window, &pid) == t.thread && pid == t.pid;
+}
 
 void notify(const wchar_t* message) {
     if (!registered) return;
@@ -78,19 +100,22 @@ void refresh() {
 void update_status() {
     if (!status) return;
     const auto text = L"Enter: paste | Ctrl+Enter: copy | Esc: close\nClipboard events: " +
-        std::to_wstring(clipboard_events) + L" (contents not captured)";
+        std::to_wstring(clipboard_events) + L" (contents not captured)\nPaste: " + last_paste;
     SetWindowTextW(status, text.c_str());
 }
 
 void hide() {
+    enter_armed = false;
+    ime_active = false;
     ShowWindow(panel, SW_HIDE);
     target = target_focus = nullptr;
     target_thread = target_pid = 0;
 }
 
-void show() {
+void show(bool from_hotkey = false) {
+    cancel_pending();
     if (IsWindowVisible(panel)) { hide(); return; }
-    target = GetForegroundWindow();
+    target = from_hotkey ? GetForegroundWindow() : nullptr;
     target_focus = nullptr;
     target_pid = 0;
     target_thread = target ? GetWindowThreadProcessId(target, &target_pid) : 0;
@@ -141,34 +166,41 @@ bool copy_sample(const wchar_t* value) {
     return ok;
 }
 
-void use_selection(bool copy_only) {
-    const auto index = SendMessageW(list, LB_GETCURSEL, 0, 0);
-    if (index < 0 || static_cast<size_t>(index) >= visible.size()) return;
-    // Only synthetic sample text is transferable in this first validation slice.
-    const HWND old_target = target, old_focus = target_focus;
-    const DWORD old_thread = target_thread, old_pid = target_pid;
-    const bool was_foreground = GetForegroundWindow() == panel;
-    if (!copy_sample(samples[visible[static_cast<size_t>(index)]])) {
-        notify(L"Clipboard unavailable. Try again.");
+void paste_result(const wchar_t* reason, bool warn = true) {
+    last_paste = reason;
+    if (warn) notify(reason);
+    update_status();
+}
+
+void finish_paste() {
+    const auto t = pending;
+    cancel_pending(); // One shot only; no recurring polling or delayed retries.
+    if (!t.window) return;
+    if (!same_target(t) || GetForegroundWindow() != t.window) {
+        paste_result(L"Target changed. Use Ctrl+V manually.");
         return;
     }
-    hide();
-    if (copy_only) return;
-    DWORD pid{};
-    if (!was_foreground || !old_target || !old_focus || old_target == panel ||
-        !IsWindow(old_target) || !IsWindow(old_focus) ||
-        GetWindowThreadProcessId(old_target, &pid) != old_thread || pid != old_pid) {
-        notify(L"Sample copied. Paste manually with Ctrl+V.");
-        return;
-    }
-    SetForegroundWindow(old_target);
     GUITHREADINFO gui{};
     gui.cbSize = sizeof(gui);
-    if (GetForegroundWindow() != old_target ||
-        !GetGUIThreadInfo(old_thread, &gui) || gui.hwndFocus != old_focus ||
-        down(VK_CONTROL) || down(VK_SHIFT) || down(VK_MENU) ||
-        down(VK_LWIN) || down(VK_RWIN)) {
-        notify(L"Sample copied. Paste manually with Ctrl+V.");
+    if (!GetGUIThreadInfo(t.thread, &gui) || gui.hwndFocus != t.focus) {
+        paste_result(L"Focus changed. Use Ctrl+V manually.");
+        return;
+    }
+    if (GetClipboardSequenceNumber() != t.clipboard_sequence || GetClipboardOwner() != panel) {
+        paste_result(L"Clipboard changed. Automatic paste canceled.");
+        return;
+    }
+    if (physically_down(VK_CONTROL) || physically_down(VK_SHIFT) ||
+        physically_down(VK_MENU) || physically_down(VK_LWIN) ||
+        physically_down(VK_RWIN) || physically_down(VK_RETURN) || physically_down('V')) {
+        paste_result(L"Keys still held. Use Ctrl+V manually.");
+        return;
+    }
+    // Recheck the foreground immediately before injection. Windows does not
+    // provide an atomic foreground-checked SendInput operation.
+    if (GetForegroundWindow() != t.window || !GetGUIThreadInfo(t.thread, &gui) ||
+        gui.hwndFocus != t.focus || GetClipboardSequenceNumber() != t.clipboard_sequence) {
+        paste_result(L"Destination or clipboard changed. Paste canceled.");
         return;
     }
     INPUT input[4]{};
@@ -177,8 +209,40 @@ void use_selection(bool copy_only) {
     input[1].ki.wVk = 'V';
     input[2].ki.wVk = 'V'; input[2].ki.dwFlags = KEYEVENTF_KEYUP;
     input[3].ki.wVk = VK_CONTROL; input[3].ki.dwFlags = KEYEVENTF_KEYUP;
-    if (SendInput(ARRAYSIZE(input), input, sizeof(INPUT)) != ARRAYSIZE(input))
-        notify(L"Automatic paste not confirmed. Sample remains on clipboard.");
+    const UINT sent = SendInput(ARRAYSIZE(input), input, sizeof(INPUT));
+    if (sent == ARRAYSIZE(input))
+        paste_result(L"Ctrl+V sent; insertion not verified.", false);
+    else
+        paste_result(L"SendInput incomplete or blocked. Check editor.");
+}
+
+void use_selection(bool copy_only) {
+    cancel_pending();
+    const auto index = SendMessageW(list, LB_GETCURSEL, 0, 0);
+    if (index < 0 || static_cast<size_t>(index) >= visible.size()) return;
+    if (GetForegroundWindow() != panel) return;
+    PasteTarget t{target, target_focus, target_thread, target_pid, 0};
+    // Only synthetic sample text is transferable in this validation slice.
+    if (!copy_sample(samples[visible[static_cast<size_t>(index)]])) {
+        paste_result(L"Clipboard unavailable. Try again.");
+        return;
+    }
+    t.clipboard_sequence = GetClipboardSequenceNumber();
+    if (copy_only) { hide(); return; }
+    if (!same_target(t) || GetForegroundWindow() != panel) {
+        hide();
+        paste_result(L"No verified target. Use Ctrl+V manually.");
+        return;
+    }
+    // Request restoration while still foreground; activation may hide the
+    // panel synchronously. Keep the original target in the local snapshot.
+    SetForegroundWindow(t.window);
+    if (IsWindowVisible(panel)) hide();
+    pending = t;
+    if (!SetTimer(panel, paste_timer, paste_delay_ms, nullptr)) {
+        cancel_pending();
+        paste_result(L"Paste timer failed. Use Ctrl+V manually.");
+    }
 }
 
 void navigate(int delta) {
@@ -195,8 +259,8 @@ void layout() {
     const auto s = [dpi](int n) { return MulDiv(n, dpi, 96); };
     const int width = std::max(1, static_cast<int>(r.right) - s(24));
     MoveWindow(search, s(12), s(12), width, s(26), TRUE);
-    MoveWindow(list, s(12), s(46), width, std::max(1, static_cast<int>(r.bottom) - s(105)), TRUE);
-    MoveWindow(status, s(12), std::max(s(46), static_cast<int>(r.bottom) - s(52)), width, s(44), TRUE);
+    MoveWindow(list, s(12), s(46), width, std::max(1, static_cast<int>(r.bottom) - s(125)), TRUE);
+    MoveWindow(status, s(12), std::max(s(46), static_cast<int>(r.bottom) - s(72)), width, s(64), TRUE);
 }
 
 LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -229,10 +293,11 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         info->ptMinTrackSize = {300, 250};
         return 0;
     }
-    case WM_HOTKEY: if (wp == hotkey_id) show(); return 0;
+    case WM_HOTKEY: if (wp == hotkey_id) show(true); return 0;
+    case WM_TIMER: if (wp == paste_timer) finish_paste(); return 0;
     case WM_CLIPBOARDUPDATE: ++clipboard_events; if (IsWindowVisible(hwnd)) update_status(); return 0;
-    case WM_WTSSESSION_CHANGE: if (wp == WTS_SESSION_LOCK) hide(); return 0;
-    case WM_POWERBROADCAST: if (wp == PBT_APMSUSPEND) hide(); return TRUE;
+    case WM_WTSSESSION_CHANGE: if (wp == WTS_SESSION_LOCK) { cancel_pending(); hide(); } return 0;
+    case WM_POWERBROADCAST: if (wp == PBT_APMSUSPEND) { cancel_pending(); hide(); } return TRUE;
     case WM_ACTIVATE: if (LOWORD(wp) == WA_INACTIVE && IsWindowVisible(hwnd)) hide(); return 0;
     case WM_COMMAND:
         if (LOWORD(wp) == search_id && HIWORD(wp) == EN_CHANGE) refresh();
@@ -257,6 +322,7 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_CLOSE: DestroyWindow(hwnd); return 0;
     case WM_DESTROY:
+        cancel_pending();
         if (hotkey_registered) UnregisterHotKey(hwnd, hotkey_id);
         if (listening) RemoveClipboardFormatListener(hwnd);
         if (session_registered) WTSUnRegisterSessionNotification(hwnd);
@@ -295,12 +361,22 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     MSG msg{};
     int result{};
     while ((result = GetMessageW(&msg, nullptr, 0, 0)) > 0) {
-        if (msg.message == WM_IME_STARTCOMPOSITION) ime_active = true;
+        if (msg.message == WM_IME_STARTCOMPOSITION) { ime_active = true; enter_armed = false; }
         if (msg.message == WM_IME_ENDCOMPOSITION) ime_active = false;
+        if (msg.message == WM_KEYUP && msg.wParam == VK_RETURN && enter_armed) {
+            const bool copy_only = enter_copy_only;
+            enter_armed = false;
+            if (IsWindowVisible(panel) && GetForegroundWindow() == panel && !ime_active)
+                use_selection(copy_only);
+            continue;
+        }
         if (msg.message == WM_KEYDOWN && IsWindowVisible(panel) &&
             (msg.hwnd == search || msg.hwnd == list || msg.hwnd == panel) && !ime_active) {
             if (msg.wParam == VK_ESCAPE) { if (!query().empty()) SetWindowTextW(search, L""); else hide(); continue; }
-            if (msg.wParam == VK_RETURN) { use_selection(down(VK_CONTROL)); continue; }
+            if (msg.wParam == VK_RETURN) {
+                if (!enter_armed) { enter_armed = true; enter_copy_only = down(VK_CONTROL); }
+                continue;
+            }
             if (msg.hwnd == search && (msg.wParam == VK_UP || msg.wParam == VK_DOWN)) {
                 navigate(msg.wParam == VK_UP ? -1 : 1); continue;
             }

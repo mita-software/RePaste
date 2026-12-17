@@ -43,7 +43,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $tag = 'v0.0.1-preview'
+          $tag = 'v0.0.2-preview'
           $existing = git ls-remote --tags origin "refs/tags/$tag"
           if ($LASTEXITCODE -ne 0) { throw 'Cannot check existing tag.' }
           if ($existing) { throw 'Preview tag already exists; do not overwrite an existing preview.' }
