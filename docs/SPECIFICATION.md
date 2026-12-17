@@ -4,7 +4,7 @@ Version 1.0 · Pre-implementation baseline
 
 ## 1. Scope and priorities
 
-RePaste replaces the Windows clipboard and emoji panels with a fast, local-first input panel. It supports Windows 10 22H2 and Windows 11 with a common codebase, initially x64. Normal operation requires no administrator rights. Responsiveness and smooth interaction take priority over resource consumption, which in turn takes priority over development convenience. Security and correctness are constraints, not optimization trade-offs.
+RePaste replaces the Windows clipboard and emoji panels with a fast, local-first input panel. The current development and validation target is Windows 11 x64. Windows 10 compatibility and testing are deferred until the owner explicitly reopens that scope. Normal operation requires no administrator rights. Responsiveness and smooth interaction take priority over resource consumption, which in turn takes priority over development convenience. Security and correctness are constraints, not optimization trade-offs.
 
 The initial release covers clipboard history, pinned items, AI prompts, Secrets, recent usage, emoji, GIFs, kaomoji, symbols, search, backup/restore, customization and Windows integration. Dedicated cloud synchronization is deferred; unlike Windows, cross-device clipboard sync is not a RePaste v1 feature. Existing Windows clipboard settings remain unchanged.
 
@@ -36,7 +36,7 @@ Keyboard behavior in the Quick Panel (configurable application shortcuts where p
 | Tab / Shift+Tab | Focus navigation |
 | Esc | Cancel/clear/dismiss as described above |
 
-Shortcuts must not interfere with text editing, PIN entry, IME composition or normal Windows shortcuts. Use visible focus indicators, contextual hints and accessible names. Native text controls are preferred. Compact cards show meaningful previews, relevant metadata and pin state; additional actions use context menus. The panel is resizable. Use system typography, accent, light/dark/high-contrast appearance and restrained animations; honor accessibility and reduced-motion settings. English UI initially; localization-ready with correct Persian/RTL content, Unicode, keyboard, touch and screen-reader support. Do not emulate Windows 11-only effects on Windows 10.
+Shortcuts must not interfere with text editing, PIN entry, IME composition or normal Windows shortcuts. Use visible focus indicators, contextual hints and accessible names. Native text controls are preferred. Compact cards show meaningful previews, relevant metadata and pin state; additional actions use context menus. The panel is resizable. Use system typography, accent, light/dark/high-contrast appearance and restrained animations; honor accessibility and reduced-motion settings. English UI initially; localization-ready with correct Persian/RTL content, Unicode, keyboard, touch and screen-reader support.
 
 ## 3. Local content
 
@@ -61,7 +61,7 @@ Exactly three access modes:
 - PIN: independent RePaste PIN, not the Windows sign-in PIN; secure verifier/key protection and rate-limited failed attempts.
 - Open: no additional RePaste authentication; clearly explain that anyone with access to the signed-in account can access the vault.
 
-Protected modes unlock on entry/request, with configurable inactivity auto-lock (default 60 seconds); lock manually, on Windows lock, sleep and process exit. Changing or weakening a protected mode requires current authentication. A recovery password is the approved recovery mechanism; it must be configured before enabling a protected mode. Recovery must not bypass cryptographic protection or silently switch to Open. If recovery fails, deny access. Windows Hello support on Windows 10 and credential/key protection must be validated before promising availability. Do not describe an app-level Hello/PIN gate as cryptographic binding unless implemented and verified.
+Protected modes unlock on entry/request, with configurable inactivity auto-lock (default 60 seconds); lock manually, on Windows lock, sleep and process exit. Changing or weakening a protected mode requires current authentication. A recovery password is the approved recovery mechanism; it must be configured before enabling a protected mode. Recovery must not bypass cryptographic protection or silently switch to Open. If recovery fails, deny access. Windows Hello availability on the current target and credential/key protection must be validated before promising availability. Do not describe an app-level Hello/PIN gate as cryptographic binding unless implemented and verified.
 
 Encrypt persisted user content in all modes, including clipboard, prompts, attachments, vault, user metadata and search indexes/journals that could expose content. Protect local keys using appropriate Windows user-bound mechanisms; define actual threat model, PIN resistance to offline guessing, recovery and migration in Phase 0. Ordinary non-sensitive application preferences need not contain user content. No plaintext temporary files or diagnostic output containing protected data. Use authenticated encryption and established implementations, not custom crypto. Secrets must remain isolated from the general index and decrypted only as needed. Avoid unbounded decrypted caches.
 
@@ -83,7 +83,7 @@ Use system clipboard, target tracking and native event notifications; no polling
 
 ## 8. Performance acceptance targets
 
-Proposed initial budgets, to be calibrated against measured Release x64 builds on documented Windows 10/11 reference hardware, not claimed achievements:
+Proposed initial budgets, to be calibrated against measured Release x64 builds on documented Windows 11 reference hardware, not claimed achievements:
 
 | Metric | Target |
 |---|---|
