@@ -49,7 +49,7 @@ MainWindow::MainWindow() {
         }
     });
 }
-uint64_t MainWindow::selection() const {
+uint64_t MainWindow::selection() {
     const int i=Items().SelectedIndex();
     return i>=0 && size_t(i)<visible_.size()?visible_[size_t(i)]:0;
 }

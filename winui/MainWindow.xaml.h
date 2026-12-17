@@ -8,7 +8,7 @@ namespace winrt::RePastePreview::implementation {
 struct MainWindow : MainWindowT<MainWindow>, repaste::frontend::PanelView {
     MainWindow();
     HWND window_handle() const override { return hwnd_; }
-    uint64_t selection() const override;
+    uint64_t selection() override;
     void render(const std::vector<repaste::Item>& history, bool pinned, uint64_t preferred) override;
     void status_text(const std::wstring& text) override;
     void clear_query() override;

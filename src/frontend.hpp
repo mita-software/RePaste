@@ -10,7 +10,7 @@ namespace repaste::frontend {
 // All frontend operations run on the existing UI/message-pump thread.
 struct PanelView {
     virtual HWND window_handle() const = 0;
-    virtual uint64_t selection() const = 0;
+    virtual uint64_t selection() = 0;
     virtual void render(const std::vector<Item>& history, bool pinned, uint64_t preferred) = 0;
     virtual void status_text(const std::wstring& text) = 0;
     virtual void clear_query() = 0;
