@@ -27,7 +27,8 @@ class VaultView {
     UINT clipboard_seconds_=30;
     repaste::frontend::PasteTarget destination_{};
     std::vector<PasswordBox> credentials_;
-    bool recovered_{};
+    bool recovered_{},hello_busy_{};
+    uint64_t security_epoch_{};
     static Button button(StackPanel const& parent,const wchar_t* label){
         Button b;b.Content(box_value(label));parent.Children().Append(b);return b;
     }
@@ -36,7 +37,7 @@ class VaultView {
     }
     void message(const wchar_t* text){if(status_)status_.Text(text);}
     bool ready(){
-        if(!visible_||!store_.unlocked())return false;
+        if(!visible_||hello_busy_||!store_.unlocked())return false;
         if(store_.expired()){lock();return false;}
         store_.touch();return true;
     }
@@ -83,23 +84,83 @@ class VaultView {
             unlock.Click([this](auto const&,auto const&){if(visible_&&store_.unlock())editor_page();else message(L"Could not open vault.");});
             return;
         }
+        if(store_.mode()==repaste::VaultMode::hello&&!recovery){
+            label(root_,L"Unlock with your Windows PIN, fingerprint or face recognition.");
+            auto unlock=button(root_,L"Unlock with Windows Hello");
+            auto recover=button(root_,L"Use recovery password");status_=label(root_,L"");
+            unlock.Click([this](auto const&,auto const&){hello_unlock();});
+            recover.Click([this](auto const&,auto const&){if(!hello_busy_)auth_page(false,true);});
+            return;
+        }
         auto credential=password(root_,recovery?L"Recovery password":L"RePaste PIN");
-        auto unlock=button(root_,L"Unlock");auto toggle=button(root_,recovery?L"Use PIN":L"Use recovery password");status_=label(root_,L"");
+        auto unlock=button(root_,L"Unlock");auto toggle=button(root_,recovery?(store_.mode()==repaste::VaultMode::hello?L"Use Windows Hello":L"Use PIN"):L"Use recovery password");status_=label(root_,L"");
         toggle.Click([this,credential,recovery](auto const&,auto const&){credential.Password(L"");auth_page(false,!recovery);});
         unlock.Click([this,credential,recovery](auto const&,auto const&){
-            if(!visible_)return;
+            if(!visible_||hello_busy_)return;
             std::wstring value=credential.Password().c_str();credential.Password(L"");
             const bool ok=store_.unlock(value,recovery);repaste::vault_crypto::wipe(value);
             if(ok){recovered_=recovery;editor_page();}else message(L"Could not unlock. Check credentials or try again later.");
         });
     }
+    winrt::fire_and_forget hello_unlock(){
+        if(!visible_||hello_busy_||store_.mode()!=repaste::VaultMode::hello)co_return;
+        hello_busy_=true;
+        const auto epoch=security_epoch_;
+        const auto envelope=store_.hello_envelope();const HWND owner=hwnd_;
+        message(L"Waiting for Windows Hello…");
+        repaste::vault_crypto::SecretKey proof;
+        winrt::apartment_context ui;
+        bool success=false;
+        co_await winrt::resume_background();
+        try{success=repaste::hello::unwrap(envelope,owner,proof);}catch(...){}
+        co_await ui;
+        hello_busy_=false;
+        if(!visible_||closing_||epoch!=security_epoch_)co_return;
+        if(success&&store_.unlock_hello(proof)){recovered_=false;editor_page();}
+        else message(L"Windows Hello could not unlock the vault. Retry or use your recovery password.");
+    }
+    winrt::fire_and_forget apply_policy(repaste::VaultMode mode,std::wstring pin,std::wstring recovery,UINT seconds,std::wstring current,bool recovered){
+        // The store stays on its owning UI thread. Only native Hello operations run on a worker.
+        struct WipeInputs{std::wstring& a;std::wstring& b;std::wstring& c;~WipeInputs(){repaste::vault_crypto::wipe(a);repaste::vault_crypto::wipe(b);repaste::vault_crypto::wipe(c);}} wipe_inputs{pin,recovery,current};
+        if(hello_busy_||!visible_)co_return;
+        if(store_.exists()&&!ready())co_return;
+        if(seconds<10||seconds>3600||(mode!=repaste::VaultMode::open&&recovery.size()<12)||
+            (mode==repaste::VaultMode::pin&&(pin.size()<6||pin.size()>12||pin.find_first_not_of(L"0123456789")!=std::wstring::npos))){
+            message(L"Check the PIN, recovery password and auto-lock interval.");co_return;
+        }
+        hello_busy_=true;
+        const auto epoch=security_epoch_;
+        const bool verify_hello=store_.exists()&&store_.mode()==repaste::VaultMode::hello&&!recovered;
+        const auto envelope=store_.hello_envelope();const HWND owner=hwnd_;
+        repaste::vault_crypto::SecretKey proof;
+        repaste::hello::Enrollment enrollment;
+        bool success=true;
+        if(verify_hello||mode==repaste::VaultMode::hello){
+            message(L"Waiting for Windows Hello…");
+            winrt::apartment_context ui;
+            co_await winrt::resume_background();
+            try{
+                if(verify_hello)success=repaste::hello::unwrap(envelope,owner,proof);
+                if(success&&mode==repaste::VaultMode::hello)success=repaste::hello::enroll(owner,enrollment);
+            }catch(...){success=false;}
+            co_await ui;
+        }
+        hello_busy_=false;
+        if(!visible_||closing_||epoch!=security_epoch_)co_return;
+        if(store_.exists()&&store_.expired()){lock();co_return;}
+        if(success&&store_.configure(mode,pin,recovery,seconds,current,recovered,verify_hello?&proof:nullptr,
+            mode==repaste::VaultMode::hello?&enrollment:nullptr)){
+            recovered_=false;editor_page();
+        }else message(L"Could not save secure access settings. Existing protection has not changed.");
+    }
     void policy_page(){
         if(store_.exists()&&!ready())return;
         page(L"Vault access");
-        label(root_,L"PIN adds independent protection. Open mode relies on your Windows account. Windows Hello is not available in this preview.");
-        ComboBox mode;mode.Items().Append(box_value(L"PIN"));mode.Items().Append(box_value(L"Open"));mode.SelectedIndex(store_.mode()==repaste::VaultMode::open&&!store_.exists()?0:store_.mode()==repaste::VaultMode::pin?0:1);
+        label(root_,L"Windows Hello uses a device-local protected key. PIN adds independent protection. Open relies on your Windows account.");
+        ComboBox mode;mode.Items().Append(box_value(L"PIN"));mode.Items().Append(box_value(L"Open"));mode.Items().Append(box_value(L"Windows Hello"));mode.SelectedIndex(store_.mode()==repaste::VaultMode::hello?2:store_.mode()==repaste::VaultMode::open&&store_.exists()?1:0);
         root_.Children().Append(mode);
         auto current=password(root_,recovered_?L"Current recovery password":L"Current PIN (when changing protected access)");
+        if(!recovered_&&(!store_.exists()||store_.mode()!=repaste::VaultMode::pin))current.Visibility(Visibility::Collapsed);
         auto pin=password(root_,L"New PIN (6–12 digits)"),confirm=password(root_,L"Confirm PIN");
         auto recovery=password(root_,L"Recovery password (at least 12 characters)"),again=password(root_,L"Confirm recovery password");
         auto timeout=text(root_,L"Auto-lock seconds (10–3600)",4);timeout.Text(hstring(std::to_wstring(store_.timeout())));
@@ -109,15 +170,17 @@ class VaultView {
         save.Click([this,mode,current,pin,confirm,recovery,again,timeout,consent](auto const&,auto const&){
             if(!visible_||(store_.exists()&&!ready()))return;
             const auto open=mode.SelectedIndex()==1;
+            const auto hello=mode.SelectedIndex()==2;
             if(open&&recovered_){message(L"Recovery can reset the PIN but cannot remove protection.");return;}
             if(open&&(!consent.IsChecked()||!consent.IsChecked().Value())){message(L"Confirm Open mode first.");return;}
             std::wstring p=pin.Password().c_str(),c=confirm.Password().c_str(),r=recovery.Password().c_str(),a=again.Password().c_str(),old=current.Password().c_str();
             pin.Password(L"");confirm.Password(L"");recovery.Password(L"");again.Password(L"");current.Password(L"");
             const auto raw=timeout.Text();UINT seconds=0;
             for(wchar_t ch:raw){if(ch<L'0'||ch>L'9'){seconds=0;break;}seconds=seconds*10+UINT(ch-L'0');}
-            const bool ok=(open||(p==c&&r==a))&&store_.configure(open?repaste::VaultMode::open:repaste::VaultMode::pin,p,r,seconds,old,recovered_);
-            for(auto* value:{&p,&c,&r,&a,&old})repaste::vault_crypto::wipe(*value);
-            if(ok){recovered_=false;editor_page();}else message(L"Could not save. Check credentials, confirmation and timeout.");
+            const bool matches=open||((hello||p==c)&&r==a);
+            repaste::vault_crypto::wipe(c);repaste::vault_crypto::wipe(a);
+            if(!matches){for(auto* value:{&p,&r,&old})repaste::vault_crypto::wipe(*value);message(L"Check credential confirmation.");return;}
+            apply_policy(open?repaste::VaultMode::open:hello?repaste::VaultMode::hello:repaste::VaultMode::pin,std::move(p),std::move(r),seconds,std::move(old),recovered_);
         });
         if(store_.unlocked()&&store_.mode()!=repaste::VaultMode::open)timer_.Start();
         root_.PreviewKeyDown([this](auto const&,auto const&){if(store_.unlocked()&&!store_.expired())store_.touch();});
@@ -235,7 +298,8 @@ class VaultView {
     }
 public:
     void show(ElementTheme theme,repaste::frontend::PasteTarget destination){
-        store_.lock();recovered_=false;destination_=destination;
+        if(hello_busy_){if(window_)window_.Activate();return;}
+        ++security_epoch_;store_.lock();recovered_=false;destination_=destination;
         theme_=theme;
         if(!opened_){opened_=true;valid_=store_.open_local();}
         if(!window_){
@@ -253,7 +317,7 @@ public:
         visible_=true;auth_page();window_.Activate();
     }
     void lock(){
-        store_.lock();recovered_=false;
+        ++security_epoch_;store_.lock();recovered_=false;
         if(window_){reset_controls();if(visible_)auth_page();else window_.Content(nullptr);}
     }
     void hide(bool clear_clipboard=true){
