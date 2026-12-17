@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cstring>
 #include "../src/search.hpp"
+#include "../src/attachment_preview.hpp"
 namespace winrt::RePastePreview::implementation {
 using namespace Microsoft::UI::Xaml;
 using namespace Microsoft::UI::Xaml::Controls;
@@ -200,8 +201,10 @@ void MainWindow::open_manager(std::wstring prefill) {
     core::dismiss();
     ensure_prompts();
     if(!manager_)build_manager();
+    manager_visible_=true;
     manager_.Activate();
     refresh_manager();
+    request_attachment_preview();
     if(!prefill.empty()&&prompts_ok_){edit_prompt(0);body_.Text(hstring(prefill));}
 }
 void MainWindow::build_manager() {
@@ -231,7 +234,22 @@ void MainWindow::build_manager() {
     favorite_=CheckBox();favorite_.Content(box_value(L"Favorite"));editor.Children().Append(favorite_);
     body_=TextBox();body_.Header(box_value(L"Prompt"));body_.AcceptsReturn(true);body_.TextWrapping(TextWrapping::Wrap);body_.MinHeight(180);body_.MaxLength(131072);editor.Children().Append(body_);
     TextBlock attach_heading;attach_heading.Text(L"Attachments");attach_heading.FontSize(16);editor.Children().Append(attach_heading);
-    attachment_list_=ListView();attachment_list_.MaxHeight(150);editor.Children().Append(attachment_list_);
+    TextBlock attach_hint;attach_hint.Text(L"Drop files here or choose Add files.");attach_hint.TextWrapping(TextWrapping::Wrap);
+    editor.Children().Append(attach_hint);
+    attachment_list_=ListView();attachment_list_.MinHeight(72);attachment_list_.MaxHeight(150);
+    attachment_list_.AllowDrop(true);
+    editor.Children().Append(attachment_list_);
+    attachment_preview_=Image();attachment_preview_.MaxHeight(180);attachment_preview_.MaxWidth(480);
+    attachment_preview_.HorizontalAlignment(HorizontalAlignment::Left);
+    attachment_preview_.Stretch(Media::Stretch::Uniform);
+    attachment_preview_.Visibility(Visibility::Collapsed);editor.Children().Append(attachment_preview_);
+    attachment_list_.SelectionChanged([this](auto const&,auto const&){request_attachment_preview();});
+    attachment_list_.DragOver([this](auto const&,DragEventArgs const& e){
+        using namespace Windows::ApplicationModel::DataTransfer;
+        e.AcceptedOperation(prompts_ok_&&!import_busy_&&e.DataView().Contains(StandardDataFormats::StorageItems())?DataPackageOperation::Copy:DataPackageOperation::None);
+        e.Handled(true);
+    });
+    attachment_list_.Drop([this](auto const&,DragEventArgs const& e){drop_attachments(e);});
     StackPanel attach_actions;attach_actions.Orientation(Orientation::Horizontal);attach_actions.Spacing(8);
     Button attach;attach.Content(box_value(L"Add files"));attach_actions.Children().Append(attach);
     Button attachment_menu;attachment_menu.Content(box_value(L"More"));
@@ -252,7 +270,7 @@ void MainWindow::build_manager() {
     HWND handle{};manager_.as<IWindowNative>()->get_WindowHandle(&handle);
     const UINT dpi=GetDpiForWindow(handle);
     SetWindowPos(handle,nullptr,0,0,MulDiv(900,dpi,96),MulDiv(620,dpi,96),SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE);
-    manager_.AppWindow().Closing([this](auto const&,auto const& e){if(!exiting_){e.Cancel(true);manager_.AppWindow().Hide();}});
+    manager_.AppWindow().Closing([this](auto const&,auto const& e){if(!exiting_){e.Cancel(true);manager_visible_=false;++draft_epoch_;request_attachment_preview();manager_.AppWindow().Hide();}});
     manage_search_.TextChanged([this](auto const&,auto const&){refresh_manager();});
     category_filter_.SelectionChanged([this](auto const&,auto const&){if(!manage_loading_)refresh_manager();});
     create_category.Click([this](auto const&,auto const&){category_dialog(0);});
@@ -292,6 +310,7 @@ void MainWindow::refresh_manager(uint64_t preferred) {
     if(!prompts_ok_)manage_status_.Text(L"Could not load encrypted prompts. Saving disabled; original data preserved.");
 }
 void MainWindow::edit_prompt(uint64_t id) {
+    ++draft_epoch_;
     editing_=id;
     const auto p=std::find_if(prompts_.begin(),prompts_.end(),[=](const auto& item){return item.id==id;});
     if(p==prompts_.end()){editing_=0;title_.Text(L"");refresh_categories(category_filter(),category_filter());body_.Text(L"");favorite_.IsChecked(box_value(false).as<Windows::Foundation::IReference<bool>>());}
@@ -302,6 +321,7 @@ void MainWindow::edit_prompt(uint64_t id) {
 }
 void MainWindow::save_prompt(bool duplicate) {
     if(!prompts_ok_)return;
+    if(import_busy_){manage_status_.Text(L"Files are still being added.");return;}
     repaste::Prompt p;
     p.title=title_.Text().c_str();p.text=body_.Text().c_str();p.category=category_choice();p.attachments=draft_attachments_;p.updated=repaste::prompt_now();
     auto checked=favorite_.IsChecked();p.favorite=checked&&checked.Value();
@@ -401,35 +421,119 @@ winrt::fire_and_forget MainWindow::category_dialog(int action) {
 
 void MainWindow::refresh_attachments() {
     auto list=attachment_list_.Items();list.Clear();
+    request_attachment_preview();
     for(const auto& a:draft_attachments_){
         const auto label=a.name+L"  ("+std::to_wstring((a.data->size()+1023)/1024)+L" KiB)";
         list.Append(box_value(hstring(label)));
     }
 }
 void MainWindow::add_attachments() {
-    if(!prompts_ok_)return;
+    if(!prompts_ok_||import_busy_)return;
     HWND handle{};manager_.as<IWindowNative>()->get_WindowHandle(&handle);
     winrt::com_ptr<IFileOpenDialog> picker;
     if(FAILED(CoCreateInstance(CLSID_FileOpenDialog,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(picker.put()))))return;
     FILEOPENDIALOGOPTIONS options{};
-    if(FAILED(picker->GetOptions(&options))||FAILED(picker->SetOptions(options|FOS_FORCEFILESYSTEM|FOS_FILEMUSTEXIST|FOS_ALLOWMULTISELECT)))return;
+    if(FAILED(picker->GetOptions(&options))||FAILED(picker->SetOptions(options|FOS_FORCEFILESYSTEM|FOS_FILEMUSTEXIST|FOS_ALLOWMULTISELECT|FOS_DONTADDTORECENT)))return;
     if(FAILED(picker->Show(handle)))return;
     winrt::com_ptr<IShellItemArray> items;if(FAILED(picker->GetResults(items.put())))return;
     DWORD count{};if(FAILED(items->GetCount(&count)))return;
-    size_t total=0;for(const auto& a:draft_attachments_)total+=a.data->size();
-    size_t added=0;
-    for(DWORD i=0;i<count&&draft_attachments_.size()<repaste::attachment_count;++i){
+    std::vector<std::wstring> paths;
+    for(DWORD i=0;i<count&&paths.size()<repaste::attachment_count;++i){
         winrt::com_ptr<IShellItem> item;if(FAILED(items->GetItemAt(i,item.put())))continue;
         PWSTR path{};if(FAILED(item->GetDisplayName(SIGDN_FILESYSPATH,&path)))continue;
-        repaste::Attachment a;const bool ok=repaste::read_attachment(path,a);CoTaskMemFree(path);
-        if(!ok||total+a.data->size()>32*1024*1024)continue;
-        total+=a.data->size();draft_attachments_.push_back(std::move(a));++added;
+        paths.emplace_back(path);CoTaskMemFree(path);
     }
-    refresh_attachments();
-    manage_status_.Text(added==count?L"Files added. Save the prompt to keep them.":L"Some files could not be added (file size, count or access limit).");
+    import_attachments(std::move(paths),count);
 }
+winrt::fire_and_forget MainWindow::drop_attachments(DragEventArgs args) {
+    auto lifetime=get_strong();
+    using namespace Windows::ApplicationModel::DataTransfer;
+    args.Handled(true);
+    if(!prompts_ok_||import_busy_||!manager_visible_||!args.DataView().Contains(StandardDataFormats::StorageItems()))co_return;
+    const auto epoch=draft_epoch_;
+    auto deferral=args.GetDeferral();
+    std::vector<std::wstring> paths;size_t requested=0;
+    try {
+        auto items=co_await args.DataView().GetStorageItemsAsync();
+        requested=items.Size();
+        for(const auto& item:items){
+            if(paths.size()>=repaste::attachment_count)break;
+            if(item.IsOfType(Windows::Storage::StorageItemTypes::File)&&!item.Path().empty())paths.emplace_back(item.Path().c_str());
+        }
+    } catch(...) {}
+    deferral.Complete();
+    if(!exiting_&&manager_visible_&&epoch==draft_epoch_)import_attachments(std::move(paths),requested);
+}
+winrt::fire_and_forget MainWindow::import_attachments(std::vector<std::wstring> paths,size_t requested) {
+    auto lifetime=get_strong();
+    if(import_busy_||exiting_||!manager_visible_)co_return;
+    const auto epoch=draft_epoch_;
+    if(paths.empty()){manage_status_.Text(L"No supported files selected.");co_return;}
+    import_busy_=true;
+    manage_status_.Text(L"Adding files…");
+    size_t total=0;for(const auto& a:draft_attachments_)total+=a.data->size();
+    const size_t slots=repaste::attachment_count-draft_attachments_.size();
+    std::vector<repaste::Attachment> loaded;
+    winrt::apartment_context ui;
+    co_await winrt::resume_background();
+    try {
+        for(const auto& path:paths){
+            if(loaded.size()>=slots||total>=32*1024*1024)break;
+            repaste::Attachment a;
+            if(!repaste::read_attachment(path.c_str(),a,32*1024*1024-total))continue;
+            total+=a.data->size();loaded.push_back(std::move(a));
+        }
+    } catch(...) {}
+    co_await ui;
+    import_busy_=false;
+    if(exiting_||!manager_visible_||epoch!=draft_epoch_)co_return;
+    const auto count=loaded.size();
+    for(auto& a:loaded)draft_attachments_.push_back(std::move(a));
+    refresh_attachments();
+    manage_status_.Text(count==requested?L"Files added. Save the prompt to keep them.":L"Some files could not be added (file size, count or access limit).");
+}
+void MainWindow::request_attachment_preview() {
+    ++preview_epoch_;
+    if(!attachment_preview_)return;
+    attachment_preview_.Source(nullptr);attachment_preview_.Visibility(Visibility::Collapsed);
+    const int i=attachment_list_.SelectedIndex();
+    if(!preview_busy_&&manager_visible_&&!exiting_&&i>=0&&size_t(i)<draft_attachments_.size())preview_selected_attachment();
+}
+winrt::fire_and_forget MainWindow::preview_selected_attachment() {
+    auto lifetime=get_strong();
+    winrt::apartment_context ui;
+    preview_busy_=true;
+    // Coalesce rapid selection changes: at most one decode in flight.
+    while(!exiting_&&manager_visible_){
+        const int i=attachment_list_.SelectedIndex();
+        if(i<0||size_t(i)>=draft_attachments_.size())break;
+        const auto epoch=preview_epoch_;
+        const auto attachment=draft_attachments_[size_t(i)];
+        repaste::Thumbnail image;
+        co_await winrt::resume_background();
+        const HRESULT com=CoInitializeEx(nullptr,COINIT_MULTITHREADED);
+        try { if(SUCCEEDED(com)||com==RPC_E_CHANGED_MODE)image=repaste::preview_attachment(attachment); } catch(...) {}
+        if(SUCCEEDED(com))CoUninitialize();
+        co_await ui;
+        if(exiting_||!manager_visible_)break;
+        if(epoch!=preview_epoch_)continue;
+        if(!image.pixels.empty()){
+            try {
+                Media::Imaging::WriteableBitmap bitmap(static_cast<int>(image.width),static_cast<int>(image.height));
+                auto buffer=bitmap.PixelBuffer();
+                std::memcpy(buffer.data(),image.pixels.data(),image.pixels.size());bitmap.Invalidate();
+                attachment_preview_.Source(bitmap);attachment_preview_.Visibility(Visibility::Visible);
+            } catch(...) {}
+        }
+        break;
+    }
+    preview_busy_=false;
+}
+
 void MainWindow::remove_attachment() {
+    if(import_busy_)return;
     const int i=attachment_list_.SelectedIndex();if(i<0||size_t(i)>=draft_attachments_.size())return;
+    ++draft_epoch_;
     draft_attachments_.erase(draft_attachments_.begin()+i);refresh_attachments();manage_status_.Text(L"Save the prompt to apply changes.");
 }
 void MainWindow::copy_attachment() {

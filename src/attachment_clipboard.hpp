@@ -75,13 +75,13 @@ public:
     }
     ~AttachmentClipboard(){close();}
 };
-inline bool read_attachment(const wchar_t* path,Attachment& result) {
+inline bool read_attachment(const wchar_t* path,Attachment& result,size_t max_bytes=attachment_limit) {
     const auto name=std::filesystem::path(path).filename().wstring();
     if(!valid_attachment_name(name))return false;
     HANDLE file=CreateFileW(path,GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);
     if(file==INVALID_HANDLE_VALUE)return false;
     LARGE_INTEGER size{};
-    if(GetFileType(file)!=FILE_TYPE_DISK||!GetFileSizeEx(file,&size)||size.QuadPart<0||size.QuadPart>static_cast<LONGLONG>(attachment_limit)){
+    if(GetFileType(file)!=FILE_TYPE_DISK||!GetFileSizeEx(file,&size)||size.QuadPart<0||size.QuadPart>static_cast<LONGLONG>(std::min(max_bytes,attachment_limit))){
         CloseHandle(file);return false;
     }
     auto bytes=std::make_shared<std::vector<BYTE>>(static_cast<size_t>(size.QuadPart));

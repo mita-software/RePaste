@@ -28,6 +28,9 @@ private:
     std::vector<repaste::Attachment> draft_attachments_;
     repaste::AttachmentClipboard attachment_clipboard_;
     Microsoft::UI::Xaml::Controls::ListView attachment_list_{nullptr};
+    Microsoft::UI::Xaml::Controls::Image attachment_preview_{nullptr};
+    bool manager_visible_{}, import_busy_{}, preview_busy_{};
+    uint64_t draft_epoch_{}, preview_epoch_{};
     std::vector<std::wstring> categories_;
     Microsoft::UI::Xaml::Controls::ComboBox category_filter_{nullptr}, category_choice_{nullptr};
     bool prompts_loaded_{}, prompts_ok_{}, prompt_section_{};
@@ -51,6 +54,10 @@ private:
     void delete_prompt();
     void refresh_attachments();
     void add_attachments();
+    void request_attachment_preview();
+    winrt::fire_and_forget preview_selected_attachment();
+    winrt::fire_and_forget import_attachments(std::vector<std::wstring> paths,size_t requested);
+    winrt::fire_and_forget drop_attachments(Microsoft::UI::Xaml::DragEventArgs args);
     void remove_attachment();
     void copy_attachment();
     std::wstring category_filter() const;
