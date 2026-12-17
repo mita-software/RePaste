@@ -1,0 +1,34 @@
+# Local build and IDE output
+/build*/
+/out/
+/.vs/
+/CMakeUserPresets.json
+*.user
+*.suo
+*.obj
+*.pdb
+*.ilk
+*.exe
+*.dll
+*.lib
+*.exp
+*.msi
+/installer/Output/
+
+# Local secrets, test data and user storage
+.env
+.env.*
+*.local
+*.db
+*.db-*
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+*.pfx
+*.p12
+*.pem
+*.key
+*.log
+/local-data/
+/backups/
