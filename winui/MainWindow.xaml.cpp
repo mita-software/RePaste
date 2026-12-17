@@ -12,6 +12,10 @@ using namespace Microsoft::UI::Xaml;
 using namespace Microsoft::UI::Xaml::Controls;
 namespace core=repaste::frontend;
 static bool held(int key) { return (GetKeyState(key)&0x8000)!=0; }
+static bool matches_prompt(const repaste::Prompt& p,const std::wstring& q) {
+    return repaste::matches(p.title,q)||repaste::matches(p.text,q)||repaste::matches(p.category,q)||
+        std::any_of(p.attachments.begin(),p.attachments.end(),[&](const auto& a){return repaste::matches(a.name,q);});
+}
 
 MainWindow::MainWindow() {
     InitializeComponent();
@@ -98,7 +102,7 @@ void MainWindow::hide_panel() {
     loading_=true;Items().Items().Clear();visible_.clear();pins_.clear();Search().Text(L"");loading_=false;
     ImagePreview().Source(nullptr);ImagePreview().Visibility(Visibility::Collapsed);displayed_thumbnail_=0;
 }
-void MainWindow::exit_app() { exiting_=true; if(manager_)manager_.Close(); Close(); Application::Current().Exit(); }
+void MainWindow::exit_app() { exiting_=true; attachment_clipboard_.close(); if(manager_)manager_.Close(); Close(); Application::Current().Exit(); }
 void MainWindow::selection_changed() {
     const int index=Items().SelectedIndex();
     const bool has=index>=0&&size_t(index)<pins_.size();
@@ -172,9 +176,10 @@ void MainWindow::render_prompts(uint64_t preferred) {
     const bool ok=ensure_prompts();const std::wstring q=Search().Text().c_str();
     int selected=0;
     if(ok)for(const auto& p:prompts_){
-        if(!repaste::matches(p.title,q)&&!repaste::matches(p.text,q)&&!repaste::matches(p.category,q))continue;
+        if(!matches_prompt(p,q))continue;
         std::wstring label=p.favorite?L"[Favorite] ":L"";label+=p.title;
         if(!p.category.empty())label+=L"  |  "+p.category;
+        if(!p.attachments.empty())label+=L"  |  "+std::to_wstring(p.attachments.size())+L" files";
         label+=L"\n"+p.text.substr(0,160);
         if(p.id==preferred)selected=static_cast<int>(visible_.size());
         visible_.push_back(p.id);pins_.push_back(false);list.Append(box_value(hstring(label)));
@@ -225,6 +230,15 @@ void MainWindow::build_manager() {
     category_choice_=ComboBox();category_choice_.Header(box_value(L"Category"));category_choice_.HorizontalAlignment(HorizontalAlignment::Stretch);editor.Children().Append(category_choice_);
     favorite_=CheckBox();favorite_.Content(box_value(L"Favorite"));editor.Children().Append(favorite_);
     body_=TextBox();body_.Header(box_value(L"Prompt"));body_.AcceptsReturn(true);body_.TextWrapping(TextWrapping::Wrap);body_.MinHeight(180);body_.MaxLength(131072);editor.Children().Append(body_);
+    TextBlock attach_heading;attach_heading.Text(L"Attachments");attach_heading.FontSize(16);editor.Children().Append(attach_heading);
+    attachment_list_=ListView();attachment_list_.MaxHeight(150);editor.Children().Append(attachment_list_);
+    StackPanel attach_actions;attach_actions.Orientation(Orientation::Horizontal);attach_actions.Spacing(8);
+    Button attach;attach.Content(box_value(L"Add files"));attach_actions.Children().Append(attach);
+    Button attachment_menu;attachment_menu.Content(box_value(L"More"));
+    MenuFlyout attachment_actions;MenuFlyoutItem copy_file;copy_file.Text(L"Copy selected file");
+    MenuFlyoutItem remove_file;remove_file.Text(L"Remove selected file");
+    attachment_actions.Items().Append(copy_file);attachment_actions.Items().Append(remove_file);
+    attachment_menu.Flyout(attachment_actions);attach_actions.Children().Append(attachment_menu);editor.Children().Append(attach_actions);
     StackPanel actions;actions.Orientation(Orientation::Horizontal);actions.Spacing(8);
     Button save;save.Content(box_value(L"Save"));actions.Children().Append(save);
     Button more;more.Content(box_value(L"More"));MenuFlyout prompt_actions;
@@ -244,6 +258,9 @@ void MainWindow::build_manager() {
     create_category.Click([this](auto const&,auto const&){category_dialog(0);});
     move_category.Click([this](auto const&,auto const&){category_dialog(1);});
     delete_category.Click([this](auto const&,auto const&){category_dialog(2);});
+    attach.Click([this](auto const&,auto const&){add_attachments();});
+    copy_file.Click([this](auto const&,auto const&){copy_attachment();});
+    remove_file.Click([this](auto const&,auto const&){remove_attachment();});
     refresh_categories(L"",L"");
     manage_list_.SelectionChanged([this](auto const&,auto const&){
         if(manage_loading_)return;
@@ -265,7 +282,7 @@ void MainWindow::refresh_manager(uint64_t preferred) {
     int selected=-1;
     for(const auto& p:prompts_){
         if((uncategorized&&!p.category.empty())||(!filter.empty()&&!repaste::category_under(p.category,filter)))continue;
-        if(!repaste::matches(p.title,q)&&!repaste::matches(p.text,q)&&!repaste::matches(p.category,q))continue;
+        if(!matches_prompt(p,q))continue;
         if(p.id==(preferred?preferred:editing_))selected=static_cast<int>(manage_ids_.size());
         std::wstring label=p.favorite?L"[Favorite] ":L"";label+=p.title;
         if(!p.category.empty())label+=L" — "+p.category;
@@ -279,12 +296,14 @@ void MainWindow::edit_prompt(uint64_t id) {
     const auto p=std::find_if(prompts_.begin(),prompts_.end(),[=](const auto& item){return item.id==id;});
     if(p==prompts_.end()){editing_=0;title_.Text(L"");refresh_categories(category_filter(),category_filter());body_.Text(L"");favorite_.IsChecked(box_value(false).as<Windows::Foundation::IReference<bool>>());}
     else {title_.Text(hstring(p->title));refresh_categories(category_filter(),p->category);body_.Text(hstring(p->text));favorite_.IsChecked(box_value(p->favorite).as<Windows::Foundation::IReference<bool>>());}
+    draft_attachments_=p==prompts_.end()?std::vector<repaste::Attachment>{}:p->attachments;
+    refresh_attachments();
     manage_status_.Text(prompts_ok_?L"":L"Encrypted prompts unavailable.");
 }
 void MainWindow::save_prompt(bool duplicate) {
     if(!prompts_ok_)return;
     repaste::Prompt p;
-    p.title=title_.Text().c_str();p.text=body_.Text().c_str();p.category=category_choice();
+    p.title=title_.Text().c_str();p.text=body_.Text().c_str();p.category=category_choice();p.attachments=draft_attachments_;p.updated=repaste::prompt_now();
     auto checked=favorite_.IsChecked();p.favorite=checked&&checked.Value();
     if(p.title.empty()||p.text.empty()){manage_status_.Text(L"Enter a title and prompt text.");return;}
     auto next=prompts_;
@@ -292,10 +311,10 @@ void MainWindow::save_prompt(bool duplicate) {
     if(!p.id){
         uint64_t max_id=0;for(const auto& item:next)max_id=std::max(max_id,item.id);
         if(max_id>=UINT32_MAX){manage_status_.Text(L"Prompt ID limit reached.");return;}
-        p.id=max_id+1;next.insert(next.begin(),p);
+        p.id=max_id+1;p.created=p.updated;next.insert(next.begin(),p);
     }else{
         const auto found=std::find_if(next.begin(),next.end(),[&](const auto& item){return item.id==p.id;});
-        if(found==next.end())return;*found=p;
+        if(found==next.end())return;p.created=found->created?found->created:p.updated;*found=p;
     }
     if(!prompt_store_.save(next,categories_)){manage_status_.Text(L"Could not save encrypted prompts or storage limit reached.");return;}
     prompts_=std::move(next);edit_prompt(p.id);refresh_manager(p.id);manage_status_.Text(L"Saved");
@@ -378,5 +397,44 @@ winrt::fire_and_forget MainWindow::category_dialog(int action) {
         categories_=std::move(paths);prompts_=std::move(next);refresh_categories(filter,choice);refresh_manager();
         manage_status_.Text(L"Categories saved");
     } catch(...) { if(manage_status_)manage_status_.Text(L"Could not update categories."); }
+}
+
+void MainWindow::refresh_attachments() {
+    auto list=attachment_list_.Items();list.Clear();
+    for(const auto& a:draft_attachments_){
+        const auto label=a.name+L"  ("+std::to_wstring((a.data->size()+1023)/1024)+L" KiB)";
+        list.Append(box_value(hstring(label)));
+    }
+}
+void MainWindow::add_attachments() {
+    if(!prompts_ok_)return;
+    HWND handle{};manager_.as<IWindowNative>()->get_WindowHandle(&handle);
+    winrt::com_ptr<IFileOpenDialog> picker;
+    if(FAILED(CoCreateInstance(CLSID_FileOpenDialog,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(picker.put()))))return;
+    FILEOPENDIALOGOPTIONS options{};
+    if(FAILED(picker->GetOptions(&options))||FAILED(picker->SetOptions(options|FOS_FORCEFILESYSTEM|FOS_FILEMUSTEXIST|FOS_ALLOWMULTISELECT)))return;
+    if(FAILED(picker->Show(handle)))return;
+    winrt::com_ptr<IShellItemArray> items;if(FAILED(picker->GetResults(items.put())))return;
+    DWORD count{};if(FAILED(items->GetCount(&count)))return;
+    size_t total=0;for(const auto& a:draft_attachments_)total+=a.data->size();
+    size_t added=0;
+    for(DWORD i=0;i<count&&draft_attachments_.size()<repaste::attachment_count;++i){
+        winrt::com_ptr<IShellItem> item;if(FAILED(items->GetItemAt(i,item.put())))continue;
+        PWSTR path{};if(FAILED(item->GetDisplayName(SIGDN_FILESYSPATH,&path)))continue;
+        repaste::Attachment a;const bool ok=repaste::read_attachment(path,a);CoTaskMemFree(path);
+        if(!ok||total+a.data->size()>32*1024*1024)continue;
+        total+=a.data->size();draft_attachments_.push_back(std::move(a));++added;
+    }
+    refresh_attachments();
+    manage_status_.Text(added==count?L"Files added. Save the prompt to keep them.":L"Some files could not be added (file size, count or access limit).");
+}
+void MainWindow::remove_attachment() {
+    const int i=attachment_list_.SelectedIndex();if(i<0||size_t(i)>=draft_attachments_.size())return;
+    draft_attachments_.erase(draft_attachments_.begin()+i);refresh_attachments();manage_status_.Text(L"Save the prompt to apply changes.");
+}
+void MainWindow::copy_attachment() {
+    const int i=attachment_list_.SelectedIndex();if(i<0||size_t(i)>=draft_attachments_.size())return;
+    manage_status_.Text(attachment_clipboard_.copy(draft_attachments_[size_t(i)])?
+        L"File copied. Paste into an application that supports virtual files.":L"Could not copy the file.");
 }
 }

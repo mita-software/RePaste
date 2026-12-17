@@ -8,12 +8,28 @@
 #include <cstring>
 #include <cstdint>
 #include <algorithm>
+#include <memory>
 
 namespace repaste {
+inline constexpr size_t attachment_limit=32*1024*1024, attachment_count=16;
+struct Attachment {
+    std::wstring name;
+    std::shared_ptr<const std::vector<BYTE>> data;
+};
+inline bool valid_attachment_name(const std::wstring& name) {
+    return !name.empty()&&name.size()<MAX_PATH&&name!=L"."&&name!=L".."&&
+        name.find(L'\0')==std::wstring::npos&&name.find_first_of(L"\\/:*?\"<>|")==std::wstring::npos;
+}
+inline uint64_t prompt_now() {
+    FILETIME ft{};GetSystemTimeAsFileTime(&ft);
+    return (uint64_t(ft.dwHighDateTime)<<32)|ft.dwLowDateTime;
+}
 struct Prompt {
     uint64_t id{};
     std::wstring title, text, category;
     bool favorite{};
+    uint64_t created{},updated{};
+    std::vector<Attachment> attachments;
 };
 inline bool category_under(const std::wstring& path,const std::wstring& root) {
     return path==root || (!root.empty() && path.size()>root.size() && path.compare(0,root.size(),root)==0 && path[root.size()]==L'/');
@@ -42,12 +58,13 @@ inline void add_category_path(std::vector<std::wstring>& paths,std::wstring path
     std::sort(paths.begin(),paths.end());
 }
 class PromptStore {
-    static constexpr DWORD magic1=0x31505250, magic2=0x32505250;
+    static constexpr DWORD magic1=0x31505250, magic2=0x32505250, magic3=0x33505250;
     static constexpr size_t limit=8*1024*1024, max_count=1000;
     std::filesystem::path path_;
     static void put(std::vector<BYTE>& out,DWORD n) {
         auto p=reinterpret_cast<const BYTE*>(&n);out.insert(out.end(),p,p+sizeof(n));
     }
+    static void put64(std::vector<BYTE>& out,uint64_t n){put(out,static_cast<DWORD>(n));put(out,static_cast<DWORD>(n>>32));}
     static void put_text(std::vector<BYTE>& out,const std::wstring& text) {
         put(out,static_cast<DWORD>(text.size()));
         auto p=reinterpret_cast<const BYTE*>(text.data());out.insert(out.end(),p,p+text.size()*sizeof(wchar_t));
@@ -56,21 +73,23 @@ class PromptStore {
         return p.id>0 && p.id<=UINT32_MAX && !p.title.empty() && p.title.size()<=200 &&
             !p.text.empty() && p.text.size()<=131072 && p.category.size()<=256 &&
             p.title.find(L'\0')==std::wstring::npos && p.text.find(L'\0')==std::wstring::npos &&
-            p.category.find(L'\0')==std::wstring::npos;
+            p.category.find(L'\0')==std::wstring::npos && p.attachments.size()<=attachment_count &&
+            std::all_of(p.attachments.begin(),p.attachments.end(),[](const auto& a){return valid_attachment_name(a.name)&&a.data&&a.data->size()<=attachment_limit;});
     }
     static bool decode(const BYTE* data,size_t size,std::vector<Prompt>& result,std::vector<std::wstring>& categories) {
         if(size>limit)return false;
         size_t pos=0;
         auto read=[&](DWORD& n){if(size-pos<4)return false;std::memcpy(&n,data+pos,4);pos+=4;return true;};
+        auto read64=[&](uint64_t& n){DWORD lo{},hi{};if(!read(lo)||!read(hi))return false;n=(uint64_t(hi)<<32)|lo;return true;};
         auto read_text=[&](std::wstring& text,size_t max){
             DWORD n{};if(!read(n)||n>max||size_t(n)*sizeof(wchar_t)>size-pos)return false;
             text.resize(n);if(n)std::memcpy(text.data(),data+pos,size_t(n)*sizeof(wchar_t));
             pos+=size_t(n)*sizeof(wchar_t);return true;
         };
         DWORD version{},count{};
-        if(!read(version)||(version!=magic1&&version!=magic2))return false;
+        if(!read(version)||(version!=magic1&&version!=magic2&&version!=magic3))return false;
         std::vector<std::wstring> paths;
-        if(version==magic2){
+        if(version!=magic1){
             DWORD n{};if(!read(n)||n>max_count)return false;
             for(DWORD i=0;i<n;++i){
                 std::wstring path;
@@ -85,9 +104,18 @@ class PromptStore {
             if(!read(id)||!read(favorite)||favorite>1||!read_text(p.title,200)||
                !read_text(p.text,131072)||!read_text(p.category,256))return false;
             p.id=id;p.favorite=favorite!=0;
+            if(version==magic3){
+                DWORD n{};if(!read64(p.created)||!read64(p.updated)||!read(n)||n>attachment_count)return false;
+                for(DWORD j=0;j<n;++j){
+                    Attachment a;DWORD bytes{};
+                    if(!read_text(a.name,MAX_PATH-1)||!valid_attachment_name(a.name)||!read(bytes)||bytes>attachment_limit||bytes>size-pos)return false;
+                    a.data=std::make_shared<const std::vector<BYTE>>(data+pos,data+pos+bytes);
+                    pos+=bytes;p.attachments.push_back(std::move(a));
+                }
+            }
             if(!valid(p)||std::any_of(next.begin(),next.end(),[&](const auto& other){return other.id==p.id;}))return false;
             if(version==magic1&&!p.category.empty())add_category_path(paths,p.category);
-            if(version==magic2&&!p.category.empty()&&std::find(paths.begin(),paths.end(),p.category)==paths.end())return false;
+            if(version!=magic1&&!p.category.empty()&&std::find(paths.begin(),paths.end(),p.category)==paths.end())return false;
             next.push_back(std::move(p));
         }
         if(pos!=size||paths.size()>max_count)return false;
@@ -119,11 +147,13 @@ public:
         if(bytes>limit)return false;
         for(const auto& p:items){
             if(!valid(p)||(!p.category.empty()&&std::find(categories.begin(),categories.end(),p.category)==categories.end()))return false;
-            bytes+=20+(p.title.size()+p.text.size()+p.category.size())*sizeof(wchar_t);
+            bytes+=40+(p.title.size()+p.text.size()+p.category.size())*sizeof(wchar_t);
             if(bytes>limit)return false;
+            for(const auto& a:p.attachments){bytes+=8+a.name.size()*sizeof(wchar_t)+a.data->size();if(bytes>limit)return false;}
         }
-        std::vector<BYTE> plain;plain.reserve(bytes);put(plain,magic2);put(plain,static_cast<DWORD>(categories.size()));for(const auto& path:categories)put_text(plain,path);put(plain,static_cast<DWORD>(items.size()));
-        for(const auto& p:items){put(plain,static_cast<DWORD>(p.id));put(plain,p.favorite?1:0);put_text(plain,p.title);put_text(plain,p.text);put_text(plain,p.category);}
+        std::vector<BYTE> plain;plain.reserve(bytes);put(plain,magic3);put(plain,static_cast<DWORD>(categories.size()));for(const auto& path:categories)put_text(plain,path);put(plain,static_cast<DWORD>(items.size()));
+        for(const auto& p:items){put(plain,static_cast<DWORD>(p.id));put(plain,p.favorite?1:0);put_text(plain,p.title);put_text(plain,p.text);put_text(plain,p.category);put64(plain,p.created);put64(plain,p.updated);put(plain,static_cast<DWORD>(p.attachments.size()));
+            for(const auto& a:p.attachments){put_text(plain,a.name);put(plain,static_cast<DWORD>(a.data->size()));plain.insert(plain.end(),a.data->begin(),a.data->end());}}
         DATA_BLOB in{static_cast<DWORD>(plain.size()),plain.data()},out{};
         const BOOL encrypted=CryptProtectData(&in,L"RePaste prompts",nullptr,nullptr,nullptr,CRYPTPROTECT_UI_FORBIDDEN,&out);
         SecureZeroMemory(plain.data(),plain.size());if(!encrypted)return false;

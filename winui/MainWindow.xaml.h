@@ -3,6 +3,7 @@
 #include "MainWindow.g.h"
 #include "../src/frontend.hpp"
 #include "../src/prompt_store.hpp"
+#include "../src/attachment_clipboard.hpp"
 #include <vector>
 namespace winrt::RePastePreview::implementation {
 struct MainWindow : MainWindowT<MainWindow>, repaste::frontend::PanelView {
@@ -24,6 +25,9 @@ private:
     uint64_t plain_id_{}, displayed_thumbnail_{};
     repaste::PromptStore prompt_store_;
     std::vector<repaste::Prompt> prompts_;
+    std::vector<repaste::Attachment> draft_attachments_;
+    repaste::AttachmentClipboard attachment_clipboard_;
+    Microsoft::UI::Xaml::Controls::ListView attachment_list_{nullptr};
     std::vector<std::wstring> categories_;
     Microsoft::UI::Xaml::Controls::ComboBox category_filter_{nullptr}, category_choice_{nullptr};
     bool prompts_loaded_{}, prompts_ok_{}, prompt_section_{};
@@ -45,6 +49,10 @@ private:
     void edit_prompt(uint64_t id);
     void save_prompt(bool duplicate=false);
     void delete_prompt();
+    void refresh_attachments();
+    void add_attachments();
+    void remove_attachment();
+    void copy_attachment();
     std::wstring category_filter() const;
     std::wstring category_choice() const;
     void refresh_categories(const std::wstring& filter,const std::wstring& choice);
