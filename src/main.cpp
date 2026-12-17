@@ -747,7 +747,8 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
         }
         return 0;
-    case WM_CLOSE: DestroyWindow(hwnd); return 0;
+    case WM_CLOSE: hide(); return 0;
+    case WM_ENDSESSION: if (wp) DestroyWindow(hwnd); return 0;
     case WM_DESTROY:
         if (panel_font) { DeleteObject(panel_font); panel_font = nullptr; }
         disable_winv();
