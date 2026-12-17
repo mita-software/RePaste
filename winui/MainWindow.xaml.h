@@ -4,6 +4,7 @@
 #include "../src/frontend.hpp"
 #include "../src/prompt_store.hpp"
 #include "../src/attachment_clipboard.hpp"
+#include "../src/recent_store.hpp"
 #include <vector>
 namespace winrt::RePastePreview::implementation {
 struct MainWindow : MainWindowT<MainWindow>, repaste::frontend::PanelView {
@@ -21,6 +22,15 @@ private:
     HWND hwnd_{};
     std::vector<uint64_t> visible_;
     std::vector<bool> pins_;
+    std::vector<repaste::RecentKind> kinds_;
+    repaste::RecentStore recent_;
+    int section_{};
+    repaste::RecentKind selected_kind();
+    uint64_t row_id();
+    repaste::RecentKind plain_kind_{};
+    void render_extra();
+    void sync_tabs();
+    bool is_clipboard_selection();
     bool loading_{}, shown_{}, composing_{}, exiting_{}, pinned_{};
     uint64_t plain_id_{}, displayed_thumbnail_{};
     repaste::PromptStore prompt_store_;

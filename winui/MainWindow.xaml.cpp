@@ -8,6 +8,7 @@
 #include <cstring>
 #include "../src/search.hpp"
 #include "../src/attachment_preview.hpp"
+#include "../src/local_characters.hpp"
 namespace winrt::RePastePreview::implementation {
 using namespace Microsoft::UI::Xaml;
 using namespace Microsoft::UI::Xaml::Controls;
@@ -32,6 +33,10 @@ MainWindow::MainWindow() {
     ClipboardTab().Checked([this](auto const&,auto const&){if (!loading_) select_section(0);});
     PinnedTab().Checked([this](auto const&,auto const&){if (!loading_) select_section(1);});
     PromptsTab().Checked([this](auto const&,auto const&){if (!loading_) select_section(2);});
+    RecentTab().Checked([this](auto const&,auto const&){if(!loading_)select_section(3);});
+    EmojiTab().Checked([this](auto const&,auto const&){if(!loading_)select_section(4);});
+    KaomojiTab().Checked([this](auto const&,auto const&){if(!loading_)select_section(5);});
+    SymbolsTab().Checked([this](auto const&,auto const&){if(!loading_)select_section(6);});
     ManageButton().Click([this](auto const&,auto const&){open_manager();});
     SavePromptButton().Click([this](auto const&,auto const&){auto text=core::selected_clipboard_text(selection());if(!text.empty())open_manager(std::move(text));});
     Theme().SelectionChanged([this](auto const&,auto const&){
@@ -39,8 +44,8 @@ MainWindow::MainWindow() {
         Root().RequestedTheme(i==1?ElementTheme::Light:i==2?ElementTheme::Dark:ElementTheme::Default);
         if(manager_)manager_.Content().as<FrameworkElement>().RequestedTheme(Root().RequestedTheme());
     });
-    PinButton().Click([this](auto const&,auto const&){if(!prompt_section_)core::pin();});
-    DeleteButton().Click([this](auto const&,auto const&){if(!prompt_section_)core::remove();});
+    PinButton().Click([this](auto const&,auto const&){if(is_clipboard_selection())core::pin();});
+    DeleteButton().Click([this](auto const&,auto const&){if(is_clipboard_selection())core::remove();});
     CopyButton().Click([this](auto const&,auto const&){transfer(true);});
     PasteButton().Click([this](auto const&,auto const&){transfer();});
     Items().SelectionChanged([this](auto const&,auto const&){if(!loading_)selection_changed();});
@@ -55,19 +60,21 @@ MainWindow::MainWindow() {
         }
     });
 }
-uint64_t MainWindow::selection() {
+uint64_t MainWindow::selection() { return is_clipboard_selection()?row_id():0; }
+repaste::RecentKind MainWindow::selected_kind(){const int i=Items().SelectedIndex();return i>=0&&size_t(i)<kinds_.size()?kinds_[size_t(i)]:repaste::RecentKind{};}
+bool MainWindow::is_clipboard_selection(){return selected_kind()==repaste::RecentKind::clipboard;}
+uint64_t MainWindow::row_id() {
     const int i=Items().SelectedIndex();
     return i>=0 && size_t(i)<visible_.size()?visible_[size_t(i)]:0;
 }
 void MainWindow::render(const std::vector<repaste::Item>& history,bool pinned,uint64_t preferred) {
     if (loading_) return;
+    if(section_>=3){render_extra();return;}
     if(prompt_section_){render_prompts(preferred);return;}
     loading_=true;
     pinned_=pinned;
-    ClipboardTab().IsChecked(box_value(!pinned).as<Windows::Foundation::IReference<bool>>());
-    PinnedTab().IsChecked(box_value(pinned).as<Windows::Foundation::IReference<bool>>());
-    PromptsTab().IsChecked(box_value(false).as<Windows::Foundation::IReference<bool>>());
-    auto list=Items().Items();list.Clear();visible_.clear();pins_.clear();
+    section_=pinned?1:0;sync_tabs();
+    auto list=Items().Items();list.Clear();visible_.clear();pins_.clear();kinds_.clear();
     const std::wstring q=Search().Text().c_str();
     int selected=0;
     for(const auto& item:history) {
@@ -80,14 +87,14 @@ void MainWindow::render(const std::vector<repaste::Item>& history,bool pinned,ui
         if(item.text.size()>240)label+=L"\u2026";
         if(item.text.empty())label+=std::to_wstring((item.bytes()+1023)/1024)+L" KiB";
         if(item.id==preferred)selected=static_cast<int>(visible_.size());
-        visible_.push_back(item.id);pins_.push_back(item.pinned);list.Append(box_value(hstring(label)));
+        visible_.push_back(item.id);pins_.push_back(item.pinned);kinds_.push_back(repaste::RecentKind::clipboard);list.Append(box_value(hstring(label)));
     }
     if(!visible_.empty())Items().SelectedIndex(selected);
     EmptyState().Text(L"No items. Copy something or change the search.");
     EmptyState().Visibility(visible_.empty()?Visibility::Visible:Visibility::Collapsed);
     loading_=false;selection_changed();
 }
-void MainWindow::status_text(const std::wstring& text) { if(!prompt_section_)Status().Text(hstring(text)); }
+void MainWindow::status_text(const std::wstring& text) { if(section_<2)Status().Text(hstring(text)); }
 void MainWindow::clear_query() {
     loading_=true;Search().Text(L"");loading_=false;
 }
@@ -100,20 +107,20 @@ void MainWindow::hide_panel() {
     if(!shown_)return;
     shown_=false;plain_id_=0;composing_=false;
     AppWindow().Hide();
-    loading_=true;Items().Items().Clear();visible_.clear();pins_.clear();Search().Text(L"");loading_=false;
+    loading_=true;Items().Items().Clear();visible_.clear();pins_.clear();kinds_.clear();Search().Text(L"");loading_=false;
     ImagePreview().Source(nullptr);ImagePreview().Visibility(Visibility::Collapsed);displayed_thumbnail_=0;
 }
-void MainWindow::exit_app() { exiting_=true; attachment_clipboard_.close(); if(manager_)manager_.Close(); Close(); Application::Current().Exit(); }
+void MainWindow::exit_app() { exiting_=true; recent_.stop(); attachment_clipboard_.close(); if(manager_)manager_.Close(); Close(); Application::Current().Exit(); }
 void MainWindow::selection_changed() {
     const int index=Items().SelectedIndex();
     const bool has=index>=0&&size_t(index)<pins_.size();
-    PinButton().IsEnabled(has&&!prompt_section_);DeleteButton().IsEnabled(has&&!prompt_section_);CopyButton().IsEnabled(has);PasteButton().IsEnabled(has);
-    SavePromptButton().IsEnabled(has&&!prompt_section_);
+    PinButton().IsEnabled(has&&is_clipboard_selection());DeleteButton().IsEnabled(has&&is_clipboard_selection());CopyButton().IsEnabled(has);PasteButton().IsEnabled(has);
+    SavePromptButton().IsEnabled(has&&is_clipboard_selection());
     PinButton().Text(has&&pins_[size_t(index)]?L"Unpin":L"Pin");
     thumbnail_ready();
 }
 void MainWindow::thumbnail_ready() {
-    const auto id=prompt_section_?0:selection();
+    const auto id=selection();
     if(id!=displayed_thumbnail_) {
         ImagePreview().Source(nullptr);ImagePreview().Visibility(Visibility::Collapsed);displayed_thumbnail_=0;
     }
@@ -138,11 +145,12 @@ void MainWindow::key_down(Input::KeyRoutedEventArgs const& e) {
     if(key==VirtualKey::Escape) {
         if(!Search().Text().empty())Search().Text(L"");else core::dismiss();
     } else if(key==VirtualKey::F&&ctrl)Search().Focus(FocusState::Programmatic);
-    else if(key==VirtualKey::Tab&&ctrl)select_section(((prompt_section_?2:pinned_?1:0)+(shift?2:1))%3);
-    else if(key==VirtualKey::P&&ctrl&&!prompt_section_)core::pin();
-    else if(key==VirtualKey::Delete&&in_list&&!prompt_section_)core::remove();
+    else if(key==VirtualKey::Tab&&ctrl)select_section((section_+(shift?6:1))%7);
+    else if(ctrl&&static_cast<unsigned>(key)>=0x31&&static_cast<unsigned>(key)<=0x37)select_section(static_cast<int>(key)-0x31);
+    else if(key==VirtualKey::P&&ctrl&&is_clipboard_selection())core::pin();
+    else if(key==VirtualKey::Delete&&in_list&&is_clipboard_selection())core::remove();
     else if(key==VirtualKey::Enter&&(in_search||in_list)) {
-        if(shift&&!ctrl)plain_id_=selection();else transfer(ctrl);
+        if(shift&&!ctrl){plain_id_=row_id();plain_kind_=selected_kind();}else transfer(ctrl);
     } else if(in_search&&(key==VirtualKey::Up||key==VirtualKey::Down)&&!visible_.empty()) {
         const int next=std::clamp(Items().SelectedIndex()+(key==VirtualKey::Up?-1:1),0,static_cast<int>(visible_.size())-1);
         Items().SelectedIndex(next);Items().ScrollIntoView(Items().SelectedItem());
@@ -152,7 +160,7 @@ void MainWindow::key_down(Input::KeyRoutedEventArgs const& e) {
 void MainWindow::key_up(Input::KeyRoutedEventArgs const& e) {
     if(e.Key()==Windows::System::VirtualKey::Shift&&plain_id_&&!(GetAsyncKeyState(VK_SHIFT)&0x8000)) {
         const auto id=plain_id_;plain_id_=0;
-        if(shown_&&!composing_&&id==selection())transfer(false,true);
+        if(shown_&&!composing_&&id==row_id()&&plain_kind_==selected_kind())transfer(false,true);
         e.Handled(true);
     }
 }
@@ -162,18 +170,17 @@ bool MainWindow::ensure_prompts() {
     return prompts_ok_;
 }
 void MainWindow::select_section(int section) {
-    prompt_section_=section==2;
-    if(prompt_section_){clear_query();render_prompts();}
+    section_=section;prompt_section_=section==2;plain_id_=0;
+    if(section>=3){clear_query();render_extra();}
+    else if(prompt_section_){clear_query();render_prompts();}
     else core::section(section==1);
     Search().Focus(FocusState::Programmatic);
 }
 void MainWindow::render_prompts(uint64_t preferred) {
     if(loading_)return;
     loading_=true;
-    ClipboardTab().IsChecked(box_value(false).as<Windows::Foundation::IReference<bool>>());
-    PinnedTab().IsChecked(box_value(false).as<Windows::Foundation::IReference<bool>>());
-    PromptsTab().IsChecked(box_value(true).as<Windows::Foundation::IReference<bool>>());
-    auto list=Items().Items();list.Clear();visible_.clear();pins_.clear();
+    sync_tabs();
+    auto list=Items().Items();list.Clear();visible_.clear();pins_.clear();kinds_.clear();
     const bool ok=ensure_prompts();const std::wstring q=Search().Text().c_str();
     int selected=0;
     if(ok)for(const auto& p:prompts_){
@@ -183,7 +190,7 @@ void MainWindow::render_prompts(uint64_t preferred) {
         if(!p.attachments.empty())label+=L"  |  "+std::to_wstring(p.attachments.size())+L" files";
         label+=L"\n"+p.text.substr(0,160);
         if(p.id==preferred)selected=static_cast<int>(visible_.size());
-        visible_.push_back(p.id);pins_.push_back(false);list.Append(box_value(hstring(label)));
+        visible_.push_back(p.id);pins_.push_back(false);kinds_.push_back(repaste::RecentKind::prompt);list.Append(box_value(hstring(label)));
     }
     if(!visible_.empty())Items().SelectedIndex(selected);
     EmptyState().Text(ok?L"No prompts. Use Manage to create one.":L"Encrypted prompts unavailable. Existing data preserved.");
@@ -191,11 +198,64 @@ void MainWindow::render_prompts(uint64_t preferred) {
     Status().Text(hstring(std::to_wstring(visible_.size())+L" prompts"));
     loading_=false;selection_changed();
 }
+void MainWindow::sync_tabs(){
+    RadioButton tabs[]{ClipboardTab(),PinnedTab(),PromptsTab(),RecentTab(),EmojiTab(),KaomojiTab(),SymbolsTab()};
+    for(int i=0;i<7;++i)tabs[i].IsChecked(box_value(i==section_).as<Windows::Foundation::IReference<bool>>());
+    const wchar_t* hints[]{L"Search clipboard",L"Search pinned items",L"Search prompts",L"Search recent items",L"Search emoji",L"Search kaomoji",L"Search symbols"};
+    Search().PlaceholderText(hints[section_]);
+}
+void MainWindow::render_extra(){
+    if(loading_)return;
+    loading_=true;sync_tabs();
+    auto list=Items().Items();list.Clear();visible_.clear();pins_.clear();kinds_.clear();
+    const std::wstring q=Search().Text().c_str();
+    using repaste::RecentKind;
+    auto add=[&](RecentKind kind,uint64_t id,bool pinned,const std::wstring& label){
+        visible_.push_back(id);pins_.push_back(pinned);kinds_.push_back(kind);list.Append(box_value(hstring(label)));
+    };
+    auto add_character=[&](const repaste::LocalCharacter& ch){
+        if(repaste::matches(ch.value,q)||repaste::matches(ch.name,q)||repaste::matches(ch.category,q))
+            add(ch.kind,ch.id,false,std::wstring(ch.value)+L"   "+ch.name+L"  ·  "+ch.category);
+    };
+    if(section_==3){
+        for(const auto& ref:recent_.entries()){
+            if(ref.kind==RecentKind::clipboard){
+                const auto& history=core::clipboard_items();
+                const auto found=std::find_if(history.begin(),history.end(),[&](const auto& item){return item.id==ref.id;});
+                if(found==history.end())continue;
+                const wchar_t* type=found->image()?L"Image":found->rich()?L"Formatted text":L"Text";
+                if(!repaste::matches(found->text,q)&&!repaste::matches(type,q))continue;
+                std::wstring label=std::wstring(type)+L"  ·  "+found->text.substr(0,240);
+                if(found->text.empty())label+=std::to_wstring((found->bytes()+1023)/1024)+L" KiB";
+                add(ref.kind,ref.id,found->pinned,label);
+            }else if(ref.kind==RecentKind::prompt){
+                if(!ensure_prompts())continue;
+                const auto p=std::find_if(prompts_.begin(),prompts_.end(),[&](const auto& item){return item.id==ref.id&&item.created==ref.generation;});
+                if(p!=prompts_.end()&&matches_prompt(*p,q))add(ref.kind,ref.id,false,L"Prompt  ·  "+p->title+L"\n"+p->text.substr(0,160));
+            }else if(const auto* ch=repaste::local_character(ref.kind,ref.id))add_character(*ch);
+        }
+    }else{
+        const auto kind=section_==4?RecentKind::emoji:section_==5?RecentKind::kaomoji:RecentKind::symbol;
+        for(const auto& ch:repaste::local_characters)if(ch.kind==kind)add_character(ch);
+    }
+    if(!visible_.empty())Items().SelectedIndex(0);
+    EmptyState().Text(section_==3?L"No recent items. Use content from RePaste first.":L"No matching characters.");
+    EmptyState().Visibility(visible_.empty()?Visibility::Visible:Visibility::Collapsed);
+    Status().Text(hstring(std::to_wstring(visible_.size())+L" items"));
+    loading_=false;selection_changed();
+}
 void MainWindow::transfer(bool copy_only,bool plain) {
-    if(!prompt_section_){core::paste(copy_only,plain);return;}
-    const auto id=selection();
-    const auto found=std::find_if(prompts_.begin(),prompts_.end(),[=](const auto& p){return p.id==id;});
-    if(found!=prompts_.end())core::paste_text(found->text,copy_only);
+    using repaste::RecentKind;
+    const auto id=row_id();const auto kind=selected_kind();
+    if(!id)return;
+    if(kind==RecentKind::clipboard){
+        if(core::paste(copy_only,plain))recent_.record(kind,id);
+    }else if(kind==RecentKind::prompt){
+        const auto found=std::find_if(prompts_.begin(),prompts_.end(),[=](const auto& p){return p.id==id;});
+        if(found!=prompts_.end()&&core::paste_text(found->text,copy_only))recent_.record(kind,id,found->created);
+    }else if(const auto* ch=repaste::local_character(kind,id)){
+        if(core::paste_text(ch->value,copy_only))recent_.record(kind,id);
+    }
 }
 void MainWindow::open_manager(std::wstring prefill) {
     core::dismiss();
@@ -334,7 +394,7 @@ void MainWindow::save_prompt(bool duplicate) {
         p.id=max_id+1;p.created=p.updated;next.insert(next.begin(),p);
     }else{
         const auto found=std::find_if(next.begin(),next.end(),[&](const auto& item){return item.id==p.id;});
-        if(found==next.end())return;p.created=found->created?found->created:p.updated;*found=p;
+        if(found==next.end())return;p.created=found->created;*found=p;
     }
     if(!prompt_store_.save(next,categories_)){manage_status_.Text(L"Could not save encrypted prompts or storage limit reached.");return;}
     prompts_=std::move(next);edit_prompt(p.id);refresh_manager(p.id);manage_status_.Text(L"Saved");
