@@ -20,7 +20,10 @@ int main(){
     {
         VaultStore v;
         if(!v.open_file(file)||v.mode()!=VaultMode::pin||!v.unlock(L"synthetic recovery password",true)||v.records().size()!=1)return 7;
-        if(!v.configure(VaultMode::open,L"",L"",60,L"123456"))return 8;
+        if(v.configure(VaultMode::open,L"",L"",60,L"synthetic recovery password",true))return 12;
+        if(!v.configure(VaultMode::pin,L"654321",L"new synthetic recovery password",60,L"synthetic recovery password",true))return 13;
+        v.lock();if(v.unlock(L"123456")||!v.unlock(L"654321"))return 14;
+        if(!v.configure(VaultMode::open,L"",L"",60,L"654321"))return 8;
         v.lock();if(!v.unlock()||v.records().size()!=1)return 9;
     }
     vault_crypto::SecretKey key;vault_crypto::Bytes encrypted,plain;

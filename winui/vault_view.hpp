@@ -25,6 +25,9 @@ class VaultView {
     HWND hwnd_{};
     ElementTheme theme_=ElementTheme::Default;
     UINT clipboard_seconds_=30;
+    repaste::frontend::PasteTarget destination_{};
+    std::vector<PasswordBox> credentials_;
+    bool recovered_{};
     static Button button(StackPanel const& parent,const wchar_t* label){
         Button b;b.Content(box_value(label));parent.Children().Append(b);return b;
     }
@@ -48,13 +51,15 @@ class VaultView {
         if(multi){box.AcceptsReturn(true);box.TextWrapping(TextWrapping::Wrap);box.MinHeight(90);}
         panel.Children().Append(box);return box;
     }
-    static PasswordBox password(StackPanel const& panel,const wchar_t* caption){
+    PasswordBox password(StackPanel const& panel,const wchar_t* caption){
         PasswordBox box;box.Header(box_value(caption));box.MaxLength(256);
-        box.PasswordRevealMode(PasswordRevealMode::Hidden);panel.Children().Append(box);return box;
+        box.PasswordRevealMode(PasswordRevealMode::Hidden);panel.Children().Append(box);credentials_.push_back(box);return box;
     }
     void reset_controls(){
         if(timer_)timer_.Stop();
         loading_=true;
+        for(const auto& box:credentials_){box.PasswordRevealMode(PasswordRevealMode::Hidden);box.Password(L"");}
+        credentials_.clear();
         if(search_)search_.Text(L"");
         for(auto const& field:{title_,category_,username_,url_,notes_})if(field)field.Text(L"");
         if(secret_){secret_.PasswordRevealMode(PasswordRevealMode::Hidden);secret_.Password(L"");}
@@ -85,7 +90,7 @@ class VaultView {
             if(!visible_)return;
             std::wstring value=credential.Password().c_str();credential.Password(L"");
             const bool ok=store_.unlock(value,recovery);repaste::vault_crypto::wipe(value);
-            if(ok)editor_page();else message(L"Could not unlock. Check credentials or try again later.");
+            if(ok){recovered_=recovery;editor_page();}else message(L"Could not unlock. Check credentials or try again later.");
         });
     }
     void policy_page(){
@@ -94,7 +99,7 @@ class VaultView {
         label(root_,L"PIN adds independent protection. Open mode relies on your Windows account. Windows Hello is not available in this preview.");
         ComboBox mode;mode.Items().Append(box_value(L"PIN"));mode.Items().Append(box_value(L"Open"));mode.SelectedIndex(store_.mode()==repaste::VaultMode::open&&!store_.exists()?0:store_.mode()==repaste::VaultMode::pin?0:1);
         root_.Children().Append(mode);
-        auto current=password(root_,L"Current PIN (when changing protected access)");
+        auto current=password(root_,recovered_?L"Current recovery password":L"Current PIN (when changing protected access)");
         auto pin=password(root_,L"New PIN (6–12 digits)"),confirm=password(root_,L"Confirm PIN");
         auto recovery=password(root_,L"Recovery password (at least 12 characters)"),again=password(root_,L"Confirm recovery password");
         auto timeout=text(root_,L"Auto-lock seconds (10–3600)",4);timeout.Text(hstring(std::to_wstring(store_.timeout())));
@@ -104,15 +109,18 @@ class VaultView {
         save.Click([this,mode,current,pin,confirm,recovery,again,timeout,consent](auto const&,auto const&){
             if(!visible_||(store_.exists()&&!ready()))return;
             const auto open=mode.SelectedIndex()==1;
+            if(open&&recovered_){message(L"Recovery can reset the PIN but cannot remove protection.");return;}
             if(open&&(!consent.IsChecked()||!consent.IsChecked().Value())){message(L"Confirm Open mode first.");return;}
             std::wstring p=pin.Password().c_str(),c=confirm.Password().c_str(),r=recovery.Password().c_str(),a=again.Password().c_str(),old=current.Password().c_str();
             pin.Password(L"");confirm.Password(L"");recovery.Password(L"");again.Password(L"");current.Password(L"");
             const auto raw=timeout.Text();UINT seconds=0;
             for(wchar_t ch:raw){if(ch<L'0'||ch>L'9'){seconds=0;break;}seconds=seconds*10+UINT(ch-L'0');}
-            const bool ok=(open||(p==c&&r==a))&&store_.configure(open?repaste::VaultMode::open:repaste::VaultMode::pin,p,r,seconds,old);
+            const bool ok=(open||(p==c&&r==a))&&store_.configure(open?repaste::VaultMode::open:repaste::VaultMode::pin,p,r,seconds,old,recovered_);
             for(auto* value:{&p,&c,&r,&a,&old})repaste::vault_crypto::wipe(*value);
-            if(ok)editor_page();else message(L"Could not save. Check credentials, confirmation and timeout.");
+            if(ok){recovered_=false;editor_page();}else message(L"Could not save. Check credentials, confirmation and timeout.");
         });
+        if(store_.unlocked()&&store_.mode()!=repaste::VaultMode::open)timer_.Start();
+        root_.PreviewKeyDown([this](auto const&,auto const&){if(store_.unlocked()&&!store_.expired())store_.touch();});
     }
     void refresh(){
         if(!list_||!ready())return;
@@ -173,13 +181,20 @@ class VaultView {
             confirm.IsEnabled(false);confirm.Visibility(Visibility::Collapsed);
         });
     }
-    void copy(int field){
+    void copy(int field,bool paste=false){
         if(!ready()||!editing_)return;
         const auto& records=store_.records();
         const auto it=std::find_if(records.begin(),records.end(),[&](const auto& r){return r.id==editing_;});
         if(it==records.end())return;
         const std::wstring* value=field==0?&it->username:field==1?&it->secret:field==2?&it->url:&it->notes;
-        message(repaste::frontend::copy_secret(hwnd_,*value,clipboard_seconds_)?L"Copied privately. Paste into the intended application.":L"Could not copy the selected field.");
+        if(paste){
+            const auto result=repaste::frontend::paste_secret(hwnd_,destination_,*value,clipboard_seconds_);
+            if(result==repaste::frontend::SecretTransfer::pasted){
+                // Clipboard expiry remains armed; do not clear before target processes Ctrl+V.
+                hide(false);return;
+            }
+            message(result==repaste::frontend::SecretTransfer::copied?L"Automatic paste not confirmed. Value copied privately.":L"Original destination unavailable. Use Copy instead.");
+        }else message(repaste::frontend::copy_secret(hwnd_,*value,clipboard_seconds_)?L"Copied privately. Paste into the intended application.":L"Could not copy the selected field.");
     }
     void editor_page(){
         if(!ready())return;
@@ -200,10 +215,11 @@ class VaultView {
         auto save_button=button(bottom,L"Save");
         Button more;more.Content(box_value(L"More"));MenuFlyout menu;
         for(int i=0;i<4;++i){MenuFlyoutItem item;const wchar_t* names[]{L"Copy username",L"Copy secret",L"Copy URL",L"Copy notes"};item.Text(names[i]);item.Click([this,i](auto const&,auto const&){copy(i);});menu.Items().Append(item);}
+        for(int i=0;i<4;++i){MenuFlyoutItem item;const wchar_t* names[]{L"Paste username",L"Paste secret",L"Paste URL",L"Paste notes"};item.Text(names[i]);item.IsEnabled(destination_.window!=nullptr);item.Click([this,i](auto const&,auto const&){copy(i,true);});menu.Items().Append(item);}
         MenuFlyoutItem del;del.Text(L"Delete");del.Click([this](auto const&,auto const&){remove();});menu.Items().Append(del);more.Flyout(menu);bottom.Children().Append(more);
         status_=label(root_,L"");
         add.Click([this,reveal](auto const&,auto const&){reveal.IsChecked(box_value(false).as<Windows::Foundation::IReference<bool>>());edit(0);refresh();});
-        lock_button.Click([this](auto const&,auto const&){lock();});
+        lock_button.Click([this](auto const&,auto const&){repaste::frontend::clear_secret_clipboard();lock();});
         settings.Click([this](auto const&,auto const&){policy_page();});
         save_button.Click([this,reveal](auto const&,auto const&){reveal.IsChecked(box_value(false).as<Windows::Foundation::IReference<bool>>());save();});
         reveal.Checked([this](auto const&,auto const&){if(ready())secret_.PasswordRevealMode(PasswordRevealMode::Visible);});
@@ -218,7 +234,8 @@ class VaultView {
         if(store_.mode()!=repaste::VaultMode::open)timer_.Start();
     }
 public:
-    void show(ElementTheme theme){
+    void show(ElementTheme theme,repaste::frontend::PasteTarget destination){
+        store_.lock();recovered_=false;destination_=destination;
         theme_=theme;
         if(!opened_){opened_=true;valid_=store_.open_local();}
         if(!window_){
@@ -236,11 +253,12 @@ public:
         visible_=true;auth_page();window_.Activate();
     }
     void lock(){
-        store_.lock();
+        store_.lock();recovered_=false;
         if(window_){reset_controls();if(visible_)auth_page();else window_.Content(nullptr);}
     }
-    void hide(){
-        visible_=false;lock();if(window_)window_.AppWindow().Hide();
+    void hide(bool clear_clipboard=true){
+        visible_=false;destination_={};lock();if(window_)window_.AppWindow().Hide();
+        if(clear_clipboard)repaste::frontend::clear_secret_clipboard();
     }
     void close(){hide();closing_=true;if(window_)window_.Close();window_=nullptr;}
     void theme(ElementTheme value){theme_=value;if(root_)root_.RequestedTheme(value);}

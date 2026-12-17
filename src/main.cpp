@@ -449,7 +449,10 @@ bool private_copy(HWND source,const std::wstring& value,UINT seconds) {
     }
     if(!ok){EmptyClipboard();KillTimer(panel,secret_timer);}
     if(ok){secret_sequence=GetClipboardSequenceNumber();secret_clear_attempts=0;last_sequence=secret_sequence;}
-    CloseClipboard();cleanup();return ok;
+    CloseClipboard();
+    if(ok&&GetClipboardOwner()==panel){secret_sequence=GetClipboardSequenceNumber();last_sequence=secret_sequence;}
+    else if(ok){KillTimer(panel,secret_timer);secret_sequence=0;ok=false;}
+    cleanup();return ok;
 }
 
 bool copy_item(const Item& item, bool plain) {
@@ -916,6 +919,34 @@ bool paste_text(const std::wstring& text,bool copy_only) {
     Item item;item.text=text;const bool ok=::transfer_item(item,copy_only,true);item.wipe();return ok;
 }
 bool copy_secret(HWND source,const std::wstring& value,UINT seconds){return ::private_copy(source,value,seconds);}
+PasteTarget secret_target(){
+    if(GetForegroundWindow()!=ui_hwnd()||target_pid==GetCurrentProcessId())return {};
+    return {target,target_focus,target_thread,target_pid};
+}
+void clear_secret_clipboard(){::clear_private_clipboard();}
+SecretTransfer paste_secret(HWND source,const PasteTarget& d,const std::wstring& value,UINT seconds){
+    DWORD pid{};
+    // Never transfer on stale, absent or own-process destinations.
+    if(!d.window||!d.focus||!IsWindow(d.window)||!IsWindow(d.focus)||
+        d.pid==GetCurrentProcessId()||GetWindowThreadProcessId(d.window,&pid)!=d.thread||pid!=d.pid||
+        GetWindowThreadProcessId(d.focus,nullptr)!=d.thread||GetForegroundWindow()!=source)return SecretTransfer::failed;
+    if(!::private_copy(source,value,seconds))return SecretTransfer::failed;
+    const DWORD sequence=secret_sequence;
+    if(!SetForegroundWindow(d.window))return SecretTransfer::copied;
+    DWORD_PTR ignored{};
+    if(!SendMessageTimeoutW(d.window,WM_NULL,0,0,SMTO_ABORTIFHUNG|SMTO_BLOCK|SMTO_ERRORONEXIT,150,&ignored))
+        return SecretTransfer::copied;
+    GUITHREADINFO gui{};gui.cbSize=sizeof(gui);
+    if(GetForegroundWindow()!=d.window||GetWindowThreadProcessId(d.window,&pid)!=d.thread||pid!=d.pid||
+        !GetGUIThreadInfo(d.thread,&gui)||gui.hwndFocus!=d.focus||!sequence||
+        GetClipboardSequenceNumber()!=sequence||GetClipboardOwner()!=panel)return SecretTransfer::copied;
+    for(int key:{VK_CONTROL,VK_SHIFT,VK_MENU,VK_LWIN,VK_RWIN})if(GetAsyncKeyState(key)&0x8000)return SecretTransfer::copied;
+    if(GetForegroundWindow()!=d.window||GetClipboardSequenceNumber()!=sequence)return SecretTransfer::copied;
+    INPUT input[4]{};for(auto& event:input)event.type=INPUT_KEYBOARD;
+    input[0].ki.wVk=VK_CONTROL;input[1].ki.wVk='V';input[2].ki.wVk='V';input[2].ki.dwFlags=KEYEVENTF_KEYUP;
+    input[3].ki.wVk=VK_CONTROL;input[3].ki.dwFlags=KEYEVENTF_KEYUP;
+    return SendInput(ARRAYSIZE(input),input,sizeof(INPUT))==ARRAYSIZE(input)?SecretTransfer::pasted:SecretTransfer::copied;
+}
 const std::vector<Item>& clipboard_items(){return history;}
 std::wstring selected_clipboard_text(uint64_t id) {
     const auto found=std::find_if(history.begin(),history.end(),[=](const auto& item){return item.id==id;});

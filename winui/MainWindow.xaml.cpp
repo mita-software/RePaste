@@ -38,7 +38,7 @@ MainWindow::MainWindow() {
     KaomojiTab().Checked([this](auto const&,auto const&){if(!loading_)select_section(5);});
     SymbolsTab().Checked([this](auto const&,auto const&){if(!loading_)select_section(6);});
     ManageButton().Click([this](auto const&,auto const&){open_manager();});
-    SecretsButton().Click([this](auto const&,auto const&){core::dismiss();vault_.show(Root().RequestedTheme());});
+    SecretsButton().Click([this](auto const&,auto const&){const auto destination=core::secret_target();core::dismiss();vault_.show(Root().RequestedTheme(),destination);});
     SavePromptButton().Click([this](auto const&,auto const&){auto text=core::selected_clipboard_text(selection());if(!text.empty())open_manager(std::move(text));});
     Theme().SelectionChanged([this](auto const&,auto const&){
         const auto i=Theme().SelectedIndex();

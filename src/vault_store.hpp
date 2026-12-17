@@ -141,13 +141,15 @@ public:
     }
     // Require the current PIN again before changing or weakening an existing protected mode.
     // Recovery can unlock but cannot silently change the policy.
-    bool configure(VaultMode mode,std::wstring_view pin,std::wstring_view recovery,UINT timeout,std::wstring_view current={}){
+    bool configure(VaultMode mode,std::wstring_view pin,std::wstring_view recovery,UINT timeout,std::wstring_view current={},bool current_recovery=false){
         if(!loaded_||mode==VaultMode::hello||(mode!=VaultMode::open&&mode!=VaultMode::pin)||timeout<10||timeout>3600)return false;
-        if(exists_&&!unlocked_)return false;
+        if(exists_&&(!unlocked_||expired()))return false;
         if(exists_&&mode_==VaultMode::pin){
+            if(current_recovery&&mode!=VaultMode::pin)return false;
             SecretKey verified;
-            if(GetTickCount64()<retry_at_||!vault_crypto::unwrap(current,primary_,verified,"RePaste PIN v1")||verified.value!=key_.value)return failed();
-        }
+            if(GetTickCount64()<retry_at_)return false;
+            if(!vault_crypto::unwrap(current,current_recovery?recovery_:primary_,verified,current_recovery?"RePaste recovery v1":"RePaste PIN v1")||verified.value!=key_.value)return failed();
+        }else if(current_recovery)return false;
         if(mode==VaultMode::pin&&(pin.size()<6||pin.size()>12||pin.find_first_not_of(L"0123456789")!=std::wstring_view::npos||recovery.size()<12||recovery.size()>256))return false;
         SecretKey next_key;SecretBytes plain,primary;Bytes recovery_wrap,cipher;
         // Rotate the data key when changing access policy.
