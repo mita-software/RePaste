@@ -455,9 +455,10 @@ bool private_copy(HWND source,const std::wstring& value,UINT seconds) {
     cleanup();return ok;
 }
 
-bool copy_item(const Item& item, bool plain) {
+bool copy_item(const Item& item, bool plain,const std::vector<BYTE>* gif=nullptr) {
     // Allocate all representations before replacing the clipboard.
-    std::array<HGLOBAL, repaste::format_count + 1> handles{};
+    std::array<HGLOBAL, repaste::format_count + 2> handles{};
+    const UINT gif_format=gif&&!gif->empty()?RegisterClipboardFormatW(L"GIF"):0;
     const auto free_handles = [&] { for (auto h : handles) if (h) GlobalFree(h); };
     const auto prepare = [&](size_t index, const void* data, size_t bytes) {
         handles[index] = GlobalAlloc(GMEM_MOVEABLE, bytes);
@@ -477,12 +478,13 @@ bool copy_item(const Item& item, bool plain) {
             free_handles(); return false;
         }
     }
+    if(gif&&!gif->empty()&&(!gif_format||!prepare(handles.size()-1,gif->data(),gif->size()))){free_handles();return false;}
     if (!OpenClipboard(panel)) { free_handles(); return false; }
     bool ok = EmptyClipboard() != FALSE;
     if (ok) {
         for (size_t i = 0; i < handles.size(); ++i) {
             if (!handles[i]) continue;
-            const UINT format = i ? clipboard_formats[i - 1] : CF_UNICODETEXT;
+            const UINT format = i==handles.size()-1?gif_format:i?clipboard_formats[i-1]:CF_UNICODETEXT;
             if (SetClipboardData(format, handles[i])) handles[i] = nullptr;
             else { ok = false; break; }
         }
@@ -492,13 +494,13 @@ bool copy_item(const Item& item, bool plain) {
     return ok;
 }
 
-bool transfer_item(const Item& item, bool copy_only, bool plain) {
+bool transfer_item(const Item& item, bool copy_only, bool plain,const std::vector<BYTE>* gif=nullptr) {
     if (GetForegroundWindow() != ui_hwnd()) return false;
     const HWND old_target = target, old_focus = target_focus;
     const DWORD old_thread = target_thread, old_pid = target_pid;
     const bool was_foreground = GetForegroundWindow() == ui_hwnd();
     if (plain && item.text.empty()) { notify(L"No plain text representation."); return false; }
-    if (!copy_item(item, plain)) {
+    if (!copy_item(item, plain,gif)) {
         notify(L"Clipboard unavailable. Try again.");
         return false;
     }
@@ -917,6 +919,11 @@ bool paste(bool copy_only, bool plain) { return !shutting_down&&::use_selection(
 bool paste_text(const std::wstring& text,bool copy_only) {
     if(shutting_down||text.empty()||text.size()>max_item_bytes/sizeof(wchar_t))return false;
     Item item;item.text=text;const bool ok=::transfer_item(item,copy_only,true);item.wipe();return ok;
+}
+bool paste_media(const std::vector<BYTE>& png,const std::vector<BYTE>& gif,bool copy_only){
+    if(shutting_down||png.empty()||png.size()>max_format_bytes||gif.size()>max_format_bytes)return false;
+    Item item;item.formats[repaste::png]=png;
+    const bool ok=::transfer_item(item,copy_only,false,&gif);item.wipe();return ok;
 }
 bool copy_secret(HWND source,const std::wstring& value,UINT seconds){return ::private_copy(source,value,seconds);}
 PasteTarget secret_target(){

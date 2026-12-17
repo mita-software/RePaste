@@ -28,6 +28,7 @@ void refresh_view(uint64_t preferred = 0);
 void section(bool pinned);
 bool paste(bool copy_only = false, bool plain = false);
 bool paste_text(const std::wstring& text, bool copy_only);
+bool paste_media(const std::vector<BYTE>& png,const std::vector<BYTE>& gif,bool copy_only);
 bool copy_secret(HWND source, const std::wstring& value, UINT seconds);
 struct PasteTarget { HWND window{}, focus{}; DWORD thread{}, pid{}; };
 PasteTarget secret_target();
