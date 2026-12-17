@@ -110,6 +110,7 @@ void MainWindow::hide_panel() {
     loading_=true;Items().Items().Clear();visible_.clear();pins_.clear();kinds_.clear();Search().Text(L"");loading_=false;
     ImagePreview().Source(nullptr);ImagePreview().Visibility(Visibility::Collapsed);displayed_thumbnail_=0;
 }
+void MainWindow::secure_lock() {}
 void MainWindow::exit_app() { exiting_=true; recent_.stop(); attachment_clipboard_.close(); if(manager_)manager_.Close(); Close(); Application::Current().Exit(); }
 void MainWindow::selection_changed() {
     const int index=Items().SelectedIndex();

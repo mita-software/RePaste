@@ -44,6 +44,9 @@ bool paused{}, pinned_view{}, session_locked{};
 uint64_t pending_plain_id{};
 std::array<UINT, repaste::format_count> clipboard_formats{};
 DWORD last_sequence{};
+DWORD secret_sequence{};
+UINT secret_clear_attempts{};
+constexpr UINT_PTR secret_timer = 71;
 UINT exclude_format{}, history_format{}, cloud_format{}, private_format{}, file_group_a{}, file_group_w{};
 HWND panel{}, search{}, list{}, status{}, clipboard_tab{}, pinned_tab{}, target{}, target_focus{};
 DWORD target_thread{}, target_pid{};
@@ -395,6 +398,60 @@ void show() {
     SetFocus(search);
 }
 
+// Install all privacy markers before exposing the text.
+void clear_private_clipboard() {
+    KillTimer(panel,secret_timer);
+    if(!secret_sequence)return;
+    if(GetClipboardSequenceNumber()!=secret_sequence||GetClipboardOwner()!=panel){secret_sequence=0;return;}
+    if(!OpenClipboard(panel)){
+        if(!shutting_down&&++secret_clear_attempts<=10)SetTimer(panel,secret_timer,250,nullptr);
+        else secret_sequence=0;
+        return;
+    }
+    if(GetClipboardSequenceNumber()==secret_sequence&&GetClipboardOwner()==panel&&
+        IsClipboardFormatAvailable(exclude_format)&&IsClipboardFormatAvailable(private_format)){
+        if(!EmptyClipboard()){
+            CloseClipboard();
+            if(!shutting_down&&++secret_clear_attempts<=10)SetTimer(panel,secret_timer,250,nullptr);
+            else secret_sequence=0;
+            return;
+        }
+    }
+    CloseClipboard();secret_sequence=0;
+}
+bool private_copy(HWND source,const std::wstring& value,UINT seconds) {
+    if(shutting_down||session_locked||!source||GetForegroundWindow()!=source||value.empty()||
+       value.size()>16384||value.find(L'\0')!=std::wstring::npos||seconds<10||seconds>300||
+       !exclude_format||!history_format||!cloud_format||!private_format)return false;
+    UINT formats[]{exclude_format,history_format,cloud_format,private_format,CF_UNICODETEXT};
+    HGLOBAL handles[5]{};
+    auto cleanup=[&]{
+        for(auto h:handles)if(h){
+            if(void* p=GlobalLock(h)){SecureZeroMemory(p,GlobalSize(h));GlobalUnlock(h);}
+            GlobalFree(h);
+        }
+    };
+    for(size_t i=0;i<5;++i){
+        const size_t bytes=i==4?(value.size()+1)*sizeof(wchar_t):sizeof(DWORD);
+        handles[i]=GlobalAlloc(GMEM_MOVEABLE|GMEM_ZEROINIT,bytes);
+        if(!handles[i]){cleanup();return false;}
+        if(i==4){
+            void* p=GlobalLock(handles[i]);if(!p){cleanup();return false;}
+            std::memcpy(p,value.c_str(),bytes);GlobalUnlock(handles[i]);
+        }
+    }
+    if(!OpenClipboard(panel)){cleanup();return false;}
+    if(!EmptyClipboard()){CloseClipboard();cleanup();return false;}
+    KillTimer(panel,secret_timer);secret_sequence=0;
+    bool ok=SetTimer(panel,secret_timer,seconds*1000,nullptr)!=0;
+    for(size_t i=0;i<5&&ok;++i){
+        if(SetClipboardData(formats[i],handles[i]))handles[i]=nullptr;else ok=false;
+    }
+    if(!ok){EmptyClipboard();KillTimer(panel,secret_timer);}
+    if(ok){secret_sequence=GetClipboardSequenceNumber();secret_clear_attempts=0;last_sequence=secret_sequence;}
+    CloseClipboard();cleanup();return ok;
+}
+
 bool copy_item(const Item& item, bool plain) {
     // Allocate all representations before replacing the clipboard.
     std::array<HGLOBAL, repaste::format_count + 1> handles{};
@@ -721,11 +778,12 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         update_status();
         return 0;
     case WM_CLIPBOARDUPDATE: capture_clipboard(); return 0;
+    case WM_TIMER: if(wp==secret_timer){clear_private_clipboard();return 0;} break;
     case WM_WTSSESSION_CHANGE:
-        if (wp == WTS_SESSION_LOCK) { session_locked = true; hide(); }
+        if (wp == WTS_SESSION_LOCK) { session_locked = true; if(frontend_view)frontend_view->secure_lock(); clear_private_clipboard(); hide(); }
         if (wp == WTS_SESSION_UNLOCK) { last_sequence = GetClipboardSequenceNumber(); session_locked = false; }
         return 0;
-    case WM_POWERBROADCAST: if (wp == PBT_APMSUSPEND) hide(); return TRUE;
+    case WM_POWERBROADCAST: if (wp == PBT_APMSUSPEND) { if(frontend_view)frontend_view->secure_lock(); clear_private_clipboard(); hide(); } return TRUE;
     case WM_ACTIVATE: if (LOWORD(wp) == WA_INACTIVE && IsWindowVisible(hwnd)) hide(); return 0;
     case WM_COMMAND:
         if (LOWORD(wp) == clipboard_id && HIWORD(wp) == BN_CLICKED) set_view(false);
@@ -776,6 +834,8 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_ENDSESSION: if (wp) DestroyWindow(hwnd); return 0;
     case WM_DESTROY:
         shutting_down = true;
+        if(frontend_view)frontend_view->secure_lock();
+        clear_private_clipboard();
         if (frontend_view) hide();
         if (panel_font) { DeleteObject(panel_font); panel_font = nullptr; }
         disable_winv();
@@ -855,6 +915,7 @@ bool paste_text(const std::wstring& text,bool copy_only) {
     if(shutting_down||text.empty()||text.size()>max_item_bytes/sizeof(wchar_t))return false;
     Item item;item.text=text;const bool ok=::transfer_item(item,copy_only,true);item.wipe();return ok;
 }
+bool copy_secret(HWND source,const std::wstring& value,UINT seconds){return ::private_copy(source,value,seconds);}
 const std::vector<Item>& clipboard_items(){return history;}
 std::wstring selected_clipboard_text(uint64_t id) {
     const auto found=std::find_if(history.begin(),history.end(),[=](const auto& item){return item.id==id;});

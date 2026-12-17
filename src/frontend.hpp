@@ -18,6 +18,7 @@ struct PanelView {
     virtual void hide_panel() = 0;
     virtual void thumbnail_ready() = 0;
     virtual void exit_app() = 0;
+    virtual void secure_lock() = 0;
 protected:
     ~PanelView() = default;
 };
@@ -27,6 +28,7 @@ void refresh_view(uint64_t preferred = 0);
 void section(bool pinned);
 bool paste(bool copy_only = false, bool plain = false);
 bool paste_text(const std::wstring& text, bool copy_only);
+bool copy_secret(HWND source, const std::wstring& value, UINT seconds);
 const std::vector<Item>& clipboard_items();
 std::wstring selected_clipboard_text(uint64_t id);
 void pin();

@@ -18,6 +18,7 @@ struct MainWindow : MainWindowT<MainWindow>, repaste::frontend::PanelView {
     void hide_panel() override;
     void thumbnail_ready() override;
     void exit_app() override;
+    void secure_lock() override;
 private:
     HWND hwnd_{};
     std::vector<uint64_t> visible_;
