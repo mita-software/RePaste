@@ -18,6 +18,7 @@
 #include "thumbnail.hpp"
 #include "settings.hpp"
 #include "resource.h"
+#include "frontend.hpp"
 
 namespace {
 constexpr UINT tray_message = WM_APP + 1, storage_message = WM_APP + 2, winv_message = WM_APP + 3, thumbnail_message = WM_APP + 4;
@@ -54,6 +55,11 @@ constexpr int default_width = 600, default_height = 460;
 int preferred_width = default_width, preferred_height = default_height;
 HFONT panel_font{};
 bool placing_panel{};
+repaste::frontend::PanelView* frontend_view{};
+HANDLE instance_mutex{};
+bool shutting_down{}, settings_open{};
+HWND ui_hwnd() { return frontend_view ? frontend_view->window_handle() : panel; }
+bool ui_visible() { return IsWindowVisible(ui_hwnd()) != FALSE; }
 
 bool down(int key) { return (GetKeyState(key) & 0x8000) != 0; }
 
@@ -102,20 +108,23 @@ std::wstring query() {
 }
 
 uint64_t selected_id() {
+    if (frontend_view) return frontend_view->selection();
     const auto index = SendMessageW(list, LB_GETCURSEL, 0, 0);
     if (index < 0 || static_cast<size_t>(index) >= visible.size()) return 0;
     return history[visible[static_cast<size_t>(index)]].id;
 }
 void update_status() {
-    if (!status) return;
+    if (!status && !frontend_view) return;
     std::wstring text = settings_unreadable ? L"Monitoring blocked: settings" : paused ? L"Monitoring paused" : L"Monitoring active";
     text += L" | " + std::to_wstring(history.size()) + L" items";
     text += !persistent ? L" (session only)\n" : save_error ? L" (save failed)\n" : L" (local encrypted)\n";
+    if (frontend_view) { frontend_view->status_text(text); return; }
     text += visible.empty() ? L"No items. Copy text or change search."
                            : L"Enter: paste | Shift+Enter: text | Ctrl+Enter: copy";
     SetWindowTextW(status, text.c_str());
 }
 void refresh(uint64_t preferred = 0) {
+    if (frontend_view) { frontend_view->render(history, pinned_view, preferred); update_status(); return; }
     if (!list || !search) return;
     const auto q = query();
     SendMessageW(list, WM_SETREDRAW, FALSE, 0);
@@ -171,18 +180,20 @@ void clear_history(bool all) {
     for (size_t i = history.size(); i > 0; --i)
         if (all || !history[i - 1].pinned) erase_item(i - 1);
     if (!all) save_history();
-    if (IsWindowVisible(panel)) refresh();
+    if (ui_visible()) refresh();
 }
 void set_view(bool pinned) {
     pinned_view = pinned;
+    if (frontend_view) { frontend_view->clear_query(); refresh(); return; }
     SetWindowTextW(search, L"");
     refresh();
     SetFocus(search);
 }
 void pin_selection() {
-    const auto index = SendMessageW(list, LB_GETCURSEL, 0, 0);
-    if (index < 0 || static_cast<size_t>(index) >= visible.size()) return;
-    auto& item = history[visible[static_cast<size_t>(index)]];
+    const auto id_selected = selected_id();
+    const auto found = std::find_if(history.begin(), history.end(), [=](const auto& item){ return item.id == id_selected; });
+    if (found == history.end()) return;
+    auto& item = *found;
     item.pinned = !item.pinned;
     const auto id = item.id;
     enforce_limits();
@@ -190,9 +201,10 @@ void pin_selection() {
     refresh(id);
 }
 void delete_selection() {
-    const auto index = SendMessageW(list, LB_GETCURSEL, 0, 0);
-    if (index < 0 || static_cast<size_t>(index) >= visible.size()) return;
-    erase_item(visible[static_cast<size_t>(index)]);
+    const auto id = selected_id();
+    const auto found = std::find_if(history.begin(), history.end(), [=](const auto& item){ return item.id == id; });
+    if (found == history.end()) return;
+    erase_item(static_cast<size_t>(found-history.begin()));
     save_history();
     refresh();
 }
@@ -208,7 +220,7 @@ bool denies_capture(UINT format) {
     return deny;
 }
 void record_item(Item item) {
-    const auto preferred = IsWindowVisible(panel) ? selected_id() : 0;
+    const auto preferred = ui_visible() ? selected_id() : 0;
     auto found = std::find_if(history.begin(), history.end(), [&](const Item& old) { return old.text == item.text && old.formats == item.formats; });
     if (found != history.end()) {
         std::rotate(history.begin(), found, found + 1);
@@ -239,7 +251,7 @@ void record_item(Item item) {
     }
     enforce_limits();
     save_history();
-    if (IsWindowVisible(panel)) refresh(preferred);
+    if (ui_visible()) refresh(preferred);
     else visible.clear();
 }
 void capture_clipboard() {
@@ -296,6 +308,10 @@ void capture_clipboard() {
 
 void hide() {
     pending_plain_id = 0;
+    if (frontend_view) {
+        target = target_focus = nullptr; target_thread = target_pid = 0;
+        frontend_view->hide_panel(); return;
+    }
     ShowWindow(panel, SW_HIDE);
     if (list) SendMessageW(list, LB_RESETCONTENT, 0, 0);
     visible.clear();
@@ -327,13 +343,13 @@ void place_panel(POINT anchor, LONG above_y) {
     // Ignore the automatic suggested size during this controlled placement.
     placing_panel = true;
     RECT current{};
-    GetWindowRect(panel, &current);
+    GetWindowRect(ui_hwnd(), &current);
     const int first_width = std::min(static_cast<int>(current.right - current.left),
                                      static_cast<int>(work.right - work.left));
     const int first_height = std::min(static_cast<int>(current.bottom - current.top),
                                       static_cast<int>(work.bottom - work.top));
-    SetWindowPos(panel, HWND_TOPMOST, work.left, work.top, first_width, first_height, SWP_NOACTIVATE);
-    const UINT dpi = window_dpi(panel);
+    SetWindowPos(ui_hwnd(), HWND_TOPMOST, work.left, work.top, first_width, first_height, SWP_NOACTIVATE);
+    const UINT dpi = window_dpi(ui_hwnd());
     const LONG width = std::min<LONG>(scale(preferred_width, dpi), work.right - work.left);
     const LONG height = std::min<LONG>(scale(preferred_height, dpi), work.bottom - work.top);
     const LONG gap = scale(6, dpi);
@@ -342,14 +358,14 @@ void place_panel(POINT anchor, LONG above_y) {
         y = above_y - gap - height;
     RECT final_rect{anchor.x, y, anchor.x + width, y + height};
     fit_to_work_area(final_rect, work);
-    SetWindowPos(panel, HWND_TOPMOST, final_rect.left, final_rect.top,
+    SetWindowPos(ui_hwnd(), HWND_TOPMOST, final_rect.left, final_rect.top,
                  final_rect.right - final_rect.left, final_rect.bottom - final_rect.top, SWP_NOACTIVATE);
     placing_panel = false;
 }
 
 void show() {
-    if (session_locked) return;
-    if (IsWindowVisible(panel)) { hide(); return; }
+    if (session_locked || shutting_down || settings_open) return;
+    if (ui_visible()) { hide(); return; }
     target = GetForegroundWindow();
     target_focus = nullptr;
     target_pid = 0;
@@ -371,6 +387,7 @@ void show() {
         }
     }
     place_panel(pos, above_y);
+    if (frontend_view) { frontend_view->clear_query(); refresh(); frontend_view->activate_panel(); return; }
     SetWindowTextW(search, L"");
     refresh();
     ShowWindow(panel, SW_SHOW);
@@ -416,12 +433,13 @@ bool copy_item(const Item& item, bool plain) {
 }
 
 void use_selection(bool copy_only, bool plain = false) {
-    const auto index = SendMessageW(list, LB_GETCURSEL, 0, 0);
-    if (index < 0 || static_cast<size_t>(index) >= visible.size()) return;
+    const auto id = selected_id();
+    const auto found = std::find_if(history.begin(), history.end(), [=](const auto& item){ return item.id == id; });
+    if (found == history.end() || GetForegroundWindow() != ui_hwnd()) return;
     const HWND old_target = target, old_focus = target_focus;
     const DWORD old_thread = target_thread, old_pid = target_pid;
-    const bool was_foreground = GetForegroundWindow() == panel;
-    const auto& item = history[visible[static_cast<size_t>(index)]];
+    const bool was_foreground = GetForegroundWindow() == ui_hwnd();
+    const auto& item = *found;
     if (plain && item.text.empty()) { notify(L"No plain text representation."); return; }
     if (!copy_item(item, plain)) {
         notify(L"Clipboard unavailable. Try again.");
@@ -430,8 +448,8 @@ void use_selection(bool copy_only, bool plain = false) {
     if (copy_only) { hide(); return; }
     const DWORD sequence = GetClipboardSequenceNumber();
     DWORD pid{};
-    if (!was_foreground || GetForegroundWindow() != panel ||
-        !old_target || !old_focus || old_target == panel ||
+    if (!was_foreground || GetForegroundWindow() != ui_hwnd() ||
+        !old_target || !old_focus || old_target == ui_hwnd() || old_target == panel ||
         !IsWindow(old_target) || !IsWindow(old_focus) ||
         GetWindowThreadProcessId(old_target, &pid) != old_thread || pid != old_pid) {
         hide();
@@ -443,7 +461,7 @@ void use_selection(bool copy_only, bool plain = false) {
     // without a fixed sleep. The timeout only bounds an unresponsive target.
     // https://devblogs.microsoft.com/oldnewthing/20161118-00/?p=94745
     const BOOL activated = SetForegroundWindow(old_target);
-    if (IsWindowVisible(panel)) hide();
+    if (ui_visible()) hide();
     DWORD_PTR ignored{};
     if (!activated ||
         !SendMessageTimeoutW(old_target, WM_NULL, 0, 0,
@@ -613,6 +631,7 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
     case WM_CREATE: {
         panel = hwnd;
+        if (frontend_view) return 0;
         clipboard_tab = CreateWindowW(L"BUTTON", L"Clipboard", WS_CHILD | WS_VISIBLE | BS_AUTORADIOBUTTON | WS_GROUP,
             0, 0, 0, 0, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(clipboard_id)), nullptr, nullptr);
         pinned_tab = CreateWindowW(L"BUTTON", L"Pinned", WS_CHILD | WS_VISIBLE | BS_AUTORADIOBUTTON,
@@ -689,7 +708,8 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
             thumbnails.push_back(std::move(*image));
         }
-        if (IsWindowVisible(hwnd)) InvalidateRect(list,nullptr,FALSE);
+        if (frontend_view && ui_visible()) frontend_view->thumbnail_ready();
+        else if (IsWindowVisible(hwnd)) InvalidateRect(list,nullptr,FALSE);
         return 0;
     }
     case storage_message:
@@ -740,7 +760,9 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 if (cmd == clear_id) clear_history(false);
                 if (cmd == settings_id) {
                     hide();
+                    settings_open = true;
                     DialogBoxParamW(GetModuleHandleW(nullptr),MAKEINTRESOURCEW(IDD_CLIPBOARD_SETTINGS),nullptr,settings_proc,0);
+                    settings_open = false;
                 }
                 if (cmd == replace_id) toggle_winv();
                 if (cmd == exit_id) DestroyWindow(hwnd);
@@ -750,6 +772,8 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_CLOSE: hide(); return 0;
     case WM_ENDSESSION: if (wp) DestroyWindow(hwnd); return 0;
     case WM_DESTROY:
+        shutting_down = true;
+        if (frontend_view) hide();
         if (panel_font) { DeleteObject(panel_font); panel_font = nullptr; }
         disable_winv();
         thumbnail_worker.stop();
@@ -759,17 +783,20 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (listening) RemoveClipboardFormatListener(hwnd);
         if (session_registered) WTSUnRegisterSessionNotification(hwnd);
         if (registered) Shell_NotifyIconW(NIM_DELETE, &tray);
-        PostQuitMessage(0); return 0;
+        if (instance_mutex) { CloseHandle(instance_mutex); instance_mutex = nullptr; }
+        if (frontend_view) frontend_view->exit_app(); else PostQuitMessage(0);
+        return 0;
     }
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
 }
 
-int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
-    HANDLE mutex = CreateMutexW(nullptr, FALSE, L"Local\\RePastePhase0Prototype");
-    if (!mutex) return 1;
-    if (GetLastError() == ERROR_ALREADY_EXISTS) { CloseHandle(mutex); return 0; }
-    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+static int start_core(HINSTANCE instance, repaste::frontend::PanelView* view) {
+    instance_mutex = CreateMutexW(nullptr, FALSE, L"Local\\RePastePhase0Prototype");
+    if (!instance_mutex) return 1;
+    if (GetLastError() == ERROR_ALREADY_EXISTS) { CloseHandle(instance_mutex); instance_mutex = nullptr; return 2; }
+    frontend_view = view;
+    if (!view) SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     taskbar_created = RegisterWindowMessageW(L"TaskbarCreated");
     WNDCLASSW wc{};
     wc.lpfnWndProc = window_proc;
@@ -777,7 +804,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
     wc.lpszClassName = L"RePastePhase0";
-    if (!RegisterClassW(&wc)) { CloseHandle(mutex); return 1; }
+    if (!RegisterClassW(&wc)) { CloseHandle(instance_mutex); instance_mutex = nullptr; return 1; }
     settings_unreadable = !repaste::load_settings(settings);
     excluded_apps = repaste::exclusion_names(settings.exclusions);
     persistent = store.open(history);
@@ -787,7 +814,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     panel = CreateWindowExW(WS_EX_TOOLWINDOW, wc.lpszClassName, L"RePaste - Clipboard preview",
         WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME,
         0, 0, default_width, default_height, nullptr, nullptr, instance, nullptr);
-    if (!panel) { CloseHandle(mutex); return 1; }
+    if (!panel) { CloseHandle(instance_mutex); instance_mutex = nullptr; return 1; }
     if (persistent) persistent = store.start(panel, storage_message);
     add_tray();
     if (!persistent) notify(L"Encrypted storage unavailable. Existing file preserved; session-only history.");
@@ -810,6 +837,37 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         MessageBoxW(panel, L"Some prototype integrations are unavailable. Use the tray or close the sample window.", L"RePaste", MB_OK | MB_ICONWARNING);
         show();
     }
+    return 0;
+}
+
+namespace repaste::frontend {
+bool start(PanelView& view) { return start_core(GetModuleHandleW(nullptr), &view) == 0; }
+void dismiss() { if (!shutting_down) ::hide(); }
+void refresh_view(uint64_t preferred) { if (!shutting_down) ::refresh(preferred); }
+void section(bool pinned) { if (!shutting_down) ::set_view(pinned); }
+void paste(bool copy_only, bool plain) { if (!shutting_down) ::use_selection(copy_only,plain); }
+void pin() { if (!shutting_down) ::pin_selection(); }
+void remove() { if (!shutting_down) ::delete_selection(); }
+void remember_size() {
+    RECT r{}; if (!placing_panel && GetWindowRect(ui_hwnd(),&r)) {
+        const int dpi=static_cast<int>(window_dpi(ui_hwnd()));
+        preferred_width=MulDiv(r.right-r.left,96,dpi); preferred_height=MulDiv(r.bottom-r.top,96,dpi);
+    }
+}
+const Thumbnail* thumbnail(uint64_t id) {
+    if (!settings.thumbnails || shutting_down) return nullptr;
+    const auto found=std::find_if(thumbnails.begin(),thumbnails.end(),[=](const auto& t){return t.id==id;});
+    if (found!=thumbnails.end()) return &*found;
+    const auto item=std::find_if(history.begin(),history.end(),[=](const auto& i){return i.id==id;});
+    if (item!=history.end() && item->image()) thumbnail_worker.request(*item,panel,thumbnail_message);
+    return nullptr;
+}
+}
+
+#ifndef REPASTE_WINUI
+int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
+    const int started = start_core(instance, nullptr);
+    if (started) return started == 2 ? 0 : started;
     MSG msg{};
     int result{};
     while ((result = GetMessageW(&msg, nullptr, 0, 0)) > 0) {
@@ -819,12 +877,12 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
             !(GetAsyncKeyState(VK_SHIFT) & 0x8000)) {
             const auto id = pending_plain_id;
             pending_plain_id = 0;
-            if (GetForegroundWindow() == panel && selected_id() == id && !ime_active)
+            if (GetForegroundWindow() == ui_hwnd() && selected_id() == id && !ime_active)
                 use_selection(false, true);
             continue;
         }
         if (msg.message == WM_IME_ENDCOMPOSITION) ime_active = false;
-        if (msg.message == WM_KEYDOWN && IsWindowVisible(panel) &&
+        if (msg.message == WM_KEYDOWN && ui_visible() &&
             (msg.hwnd == search || msg.hwnd == list || msg.hwnd == panel) && !ime_active) {
             if (msg.wParam != VK_RETURN && msg.wParam != VK_SHIFT) pending_plain_id = 0;
             if (msg.wParam == VK_ESCAPE) { if (!query().empty()) SetWindowTextW(search, L""); else hide(); continue; }
@@ -845,6 +903,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
-    CloseHandle(mutex);
+    if (instance_mutex) CloseHandle(instance_mutex);
     return result < 0 ? 1 : static_cast<int>(msg.wParam);
 }
+#endif

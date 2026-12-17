@@ -1,0 +1,33 @@
+#pragma once
+#include <windows.h>
+#include <cstdint>
+#include <vector>
+#include <string>
+#include "history_store.hpp"
+#include "thumbnail.hpp"
+
+namespace repaste::frontend {
+// All frontend operations run on the existing UI/message-pump thread.
+struct PanelView {
+    virtual HWND window_handle() const = 0;
+    virtual uint64_t selection() const = 0;
+    virtual void render(const std::vector<Item>& history, bool pinned, uint64_t preferred) = 0;
+    virtual void status_text(const std::wstring& text) = 0;
+    virtual void clear_query() = 0;
+    virtual void activate_panel() = 0;
+    virtual void hide_panel() = 0;
+    virtual void thumbnail_ready() = 0;
+    virtual void exit_app() = 0;
+protected:
+    ~PanelView() = default;
+};
+bool start(PanelView& view);
+void dismiss();
+void refresh_view(uint64_t preferred = 0);
+void section(bool pinned);
+void paste(bool copy_only = false, bool plain = false);
+void pin();
+void remove();
+void remember_size();
+const Thumbnail* thumbnail(uint64_t id);
+}
