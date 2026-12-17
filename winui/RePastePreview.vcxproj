@@ -52,7 +52,7 @@
     </Link>
   </ItemDefinitionGroup>
   <ItemGroup><ApplicationDefinition Include="App.xaml" /><Page Include="MainWindow.xaml" /><Midl Include="Project.idl" /><Manifest Include="app.manifest" /></ItemGroup>
-  <ItemGroup><ClInclude Include="pch.h" /><ClInclude Include="App.xaml.h" /><ClInclude Include="MainWindow.xaml.h" /></ItemGroup>
-  <ItemGroup><ClCompile Include="App.xaml.cpp" /><ClCompile Include="MainWindow.xaml.cpp" /><ClCompile Include="$(GeneratedFilesDir)module.g.cpp" /></ItemGroup>
+  <ItemGroup><ClInclude Include="pch.h" /><ClInclude Include="App.xaml.h"><DependentUpon>App.xaml</DependentUpon><SubType>Code</SubType></ClInclude><ClInclude Include="MainWindow.xaml.h"><DependentUpon>MainWindow.xaml</DependentUpon><SubType>Code</SubType></ClInclude></ItemGroup>
+  <ItemGroup><ClCompile Include="App.xaml.cpp"><DependentUpon>App.xaml</DependentUpon><SubType>Code</SubType></ClCompile><ClCompile Include="MainWindow.xaml.cpp"><DependentUpon>MainWindow.xaml</DependentUpon><SubType>Code</SubType></ClCompile><ClCompile Include="$(GeneratedFilesDir)module.g.cpp" /></ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
 </Project>
