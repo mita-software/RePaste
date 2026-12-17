@@ -32,6 +32,7 @@ MainWindow::MainWindow() {
     Theme().SelectionChanged([this](auto const&,auto const&){
         const auto i=Theme().SelectedIndex();
         Root().RequestedTheme(i==1?ElementTheme::Light:i==2?ElementTheme::Dark:ElementTheme::Default);
+        if(manager_)manager_.Content().as<FrameworkElement>().RequestedTheme(Root().RequestedTheme());
     });
     PinButton().Click([this](auto const&,auto const&){if(!prompt_section_)core::pin();});
     DeleteButton().Click([this](auto const&,auto const&){if(!prompt_section_)core::remove();});
@@ -103,7 +104,7 @@ void MainWindow::selection_changed() {
     const bool has=index>=0&&size_t(index)<pins_.size();
     PinButton().IsEnabled(has&&!prompt_section_);DeleteButton().IsEnabled(has&&!prompt_section_);CopyButton().IsEnabled(has);PasteButton().IsEnabled(has);
     SavePromptButton().IsEnabled(has&&!prompt_section_);
-    PinButton().Content(box_value(has&&pins_[size_t(index)]?L"Unpin":L"Pin"));
+    PinButton().Text(has&&pins_[size_t(index)]?L"Unpin":L"Pin");
     thumbnail_ready();
 }
 void MainWindow::thumbnail_ready() {
@@ -152,7 +153,7 @@ void MainWindow::key_up(Input::KeyRoutedEventArgs const& e) {
 }
 
 bool MainWindow::ensure_prompts() {
-    if(!prompts_loaded_){prompts_loaded_=true;prompts_ok_=prompt_store_.open(prompts_);}
+    if(!prompts_loaded_){prompts_loaded_=true;prompts_ok_=prompt_store_.open(prompts_,categories_);}
     return prompts_ok_;
 }
 void MainWindow::select_section(int section) {
@@ -207,18 +208,29 @@ void MainWindow::build_manager() {
     StackPanel browser;browser.Spacing(10);
     TextBlock heading;heading.Text(L"AI Prompts");heading.FontSize(24);browser.Children().Append(heading);
     manage_search_=TextBox();manage_search_.PlaceholderText(L"Search prompts");browser.Children().Append(manage_search_);
-    Button add;add.Content(box_value(L"New prompt"));browser.Children().Append(add);
+    category_filter_=ComboBox();category_filter_.HorizontalAlignment(HorizontalAlignment::Stretch);browser.Children().Append(category_filter_);
+    StackPanel tools;tools.Orientation(Orientation::Horizontal);tools.Spacing(8);
+    Button add;add.Content(box_value(L"New prompt"));tools.Children().Append(add);
+    Button category_menu;category_menu.Content(box_value(L"Categories"));
+    MenuFlyout category_actions;
+    MenuFlyoutItem create_category;create_category.Text(L"New category");
+    MenuFlyoutItem move_category;move_category.Text(L"Rename or move");
+    MenuFlyoutItem delete_category;delete_category.Text(L"Delete category");
+    category_actions.Items().Append(create_category);category_actions.Items().Append(move_category);category_actions.Items().Append(delete_category);
+    category_menu.Flyout(category_actions);tools.Children().Append(category_menu);browser.Children().Append(tools);
     manage_list_=ListView();manage_list_.MaxHeight(430);browser.Children().Append(manage_list_);
     root.Children().Append(browser);
     StackPanel editor;editor.Spacing(8);
     title_=TextBox();title_.Header(box_value(L"Title"));title_.MaxLength(200);editor.Children().Append(title_);
-    category_=TextBox();category_.Header(box_value(L"Category (e.g. Work/Code)"));category_.MaxLength(256);editor.Children().Append(category_);
+    category_choice_=ComboBox();category_choice_.Header(box_value(L"Category"));category_choice_.HorizontalAlignment(HorizontalAlignment::Stretch);editor.Children().Append(category_choice_);
     favorite_=CheckBox();favorite_.Content(box_value(L"Favorite"));editor.Children().Append(favorite_);
     body_=TextBox();body_.Header(box_value(L"Prompt"));body_.AcceptsReturn(true);body_.TextWrapping(TextWrapping::Wrap);body_.MinHeight(180);body_.MaxLength(131072);editor.Children().Append(body_);
     StackPanel actions;actions.Orientation(Orientation::Horizontal);actions.Spacing(8);
     Button save;save.Content(box_value(L"Save"));actions.Children().Append(save);
-    Button duplicate;duplicate.Content(box_value(L"Duplicate"));actions.Children().Append(duplicate);
-    Button remove;remove.Content(box_value(L"Delete"));actions.Children().Append(remove);
+    Button more;more.Content(box_value(L"More"));MenuFlyout prompt_actions;
+    MenuFlyoutItem duplicate;duplicate.Text(L"Duplicate prompt");prompt_actions.Items().Append(duplicate);
+    MenuFlyoutItem remove;remove.Text(L"Delete prompt");prompt_actions.Items().Append(remove);
+    more.Flyout(prompt_actions);actions.Children().Append(more);
     editor.Children().Append(actions);
     manage_status_=TextBlock();manage_status_.TextWrapping(TextWrapping::Wrap);editor.Children().Append(manage_status_);
     ScrollViewer scroll;scroll.Content(editor);Grid::SetColumn(scroll,1);root.Children().Append(scroll);
@@ -228,6 +240,11 @@ void MainWindow::build_manager() {
     SetWindowPos(handle,nullptr,0,0,MulDiv(900,dpi,96),MulDiv(620,dpi,96),SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE);
     manager_.AppWindow().Closing([this](auto const&,auto const& e){if(!exiting_){e.Cancel(true);manager_.AppWindow().Hide();}});
     manage_search_.TextChanged([this](auto const&,auto const&){refresh_manager();});
+    category_filter_.SelectionChanged([this](auto const&,auto const&){if(!manage_loading_)refresh_manager();});
+    create_category.Click([this](auto const&,auto const&){category_dialog(0);});
+    move_category.Click([this](auto const&,auto const&){category_dialog(1);});
+    delete_category.Click([this](auto const&,auto const&){category_dialog(2);});
+    refresh_categories(L"",L"");
     manage_list_.SelectionChanged([this](auto const&,auto const&){
         if(manage_loading_)return;
         const int i=manage_list_.SelectedIndex();if(i>=0&&size_t(i)<manage_ids_.size())edit_prompt(manage_ids_[size_t(i)]);
@@ -243,8 +260,11 @@ void MainWindow::refresh_manager(uint64_t preferred) {
     manage_loading_=true;
     auto list=manage_list_.Items();list.Clear();manage_ids_.clear();
     const std::wstring q=manage_search_.Text().c_str();
+    const auto filter=category_filter();
+    const bool uncategorized=category_filter_.SelectedIndex()==1;
     int selected=-1;
     for(const auto& p:prompts_){
+        if((uncategorized&&!p.category.empty())||(!filter.empty()&&!repaste::category_under(p.category,filter)))continue;
         if(!repaste::matches(p.title,q)&&!repaste::matches(p.text,q)&&!repaste::matches(p.category,q))continue;
         if(p.id==(preferred?preferred:editing_))selected=static_cast<int>(manage_ids_.size());
         std::wstring label=p.favorite?L"[Favorite] ":L"";label+=p.title;
@@ -257,14 +277,14 @@ void MainWindow::refresh_manager(uint64_t preferred) {
 void MainWindow::edit_prompt(uint64_t id) {
     editing_=id;
     const auto p=std::find_if(prompts_.begin(),prompts_.end(),[=](const auto& item){return item.id==id;});
-    if(p==prompts_.end()){editing_=0;title_.Text(L"");category_.Text(L"");body_.Text(L"");favorite_.IsChecked(box_value(false).as<Windows::Foundation::IReference<bool>>());}
-    else {title_.Text(hstring(p->title));category_.Text(hstring(p->category));body_.Text(hstring(p->text));favorite_.IsChecked(box_value(p->favorite).as<Windows::Foundation::IReference<bool>>());}
+    if(p==prompts_.end()){editing_=0;title_.Text(L"");refresh_categories(category_filter(),category_filter());body_.Text(L"");favorite_.IsChecked(box_value(false).as<Windows::Foundation::IReference<bool>>());}
+    else {title_.Text(hstring(p->title));refresh_categories(category_filter(),p->category);body_.Text(hstring(p->text));favorite_.IsChecked(box_value(p->favorite).as<Windows::Foundation::IReference<bool>>());}
     manage_status_.Text(prompts_ok_?L"":L"Encrypted prompts unavailable.");
 }
 void MainWindow::save_prompt(bool duplicate) {
     if(!prompts_ok_)return;
     repaste::Prompt p;
-    p.title=title_.Text().c_str();p.text=body_.Text().c_str();p.category=category_.Text().c_str();
+    p.title=title_.Text().c_str();p.text=body_.Text().c_str();p.category=category_choice();
     auto checked=favorite_.IsChecked();p.favorite=checked&&checked.Value();
     if(p.title.empty()||p.text.empty()){manage_status_.Text(L"Enter a title and prompt text.");return;}
     auto next=prompts_;
@@ -277,7 +297,7 @@ void MainWindow::save_prompt(bool duplicate) {
         const auto found=std::find_if(next.begin(),next.end(),[&](const auto& item){return item.id==p.id;});
         if(found==next.end())return;*found=p;
     }
-    if(!prompt_store_.save(next)){manage_status_.Text(L"Could not save encrypted prompts or storage limit reached.");return;}
+    if(!prompt_store_.save(next,categories_)){manage_status_.Text(L"Could not save encrypted prompts or storage limit reached.");return;}
     prompts_=std::move(next);edit_prompt(p.id);refresh_manager(p.id);manage_status_.Text(L"Saved");
     if(shown_&&prompt_section_)render_prompts(p.id);
 }
@@ -286,8 +306,77 @@ void MainWindow::delete_prompt() {
     HWND handle{};manager_.as<IWindowNative>()->get_WindowHandle(&handle);
     if(MessageBoxW(handle,L"Delete this prompt?",L"RePaste",MB_YESNO|MB_ICONQUESTION)!=IDYES)return;
     auto next=prompts_;next.erase(std::remove_if(next.begin(),next.end(),[&](const auto& item){return item.id==editing_;}),next.end());
-    if(!prompt_store_.save(next)){manage_status_.Text(L"Could not save encrypted prompts.");return;}
+    if(!prompt_store_.save(next,categories_)){manage_status_.Text(L"Could not save encrypted prompts.");return;}
     prompts_=std::move(next);edit_prompt(0);refresh_manager();manage_status_.Text(L"Deleted");
     if(shown_&&prompt_section_)render_prompts();
+}
+
+std::wstring MainWindow::category_filter() const {
+    const int i=category_filter_.SelectedIndex();return i>=2&&size_t(i-2)<categories_.size()?categories_[size_t(i-2)]:L"";
+}
+std::wstring MainWindow::category_choice() const {
+    const int i=category_choice_.SelectedIndex();return i>=1&&size_t(i-1)<categories_.size()?categories_[size_t(i-1)]:L"";
+}
+void MainWindow::refresh_categories(const std::wstring& filter,const std::wstring& choice) {
+    const bool previous=manage_loading_;manage_loading_=true;
+    const bool uncategorized=category_filter_.SelectedIndex()==1;
+    auto filters=category_filter_.Items();auto choices=category_choice_.Items();
+    filters.Clear();choices.Clear();filters.Append(box_value(L"All categories"));filters.Append(box_value(L"Uncategorized"));choices.Append(box_value(L"Uncategorized"));
+    int f=filter.empty()&&uncategorized?1:0,c=0;
+    for(size_t i=0;i<categories_.size();++i){
+        filters.Append(box_value(hstring(categories_[i])));choices.Append(box_value(hstring(categories_[i])));
+        if(categories_[i]==filter)f=static_cast<int>(i)+2;if(categories_[i]==choice)c=static_cast<int>(i)+1;
+    }
+    category_filter_.SelectedIndex(f);category_choice_.SelectedIndex(c);manage_loading_=previous;
+}
+winrt::fire_and_forget MainWindow::category_dialog(int action) {
+    auto lifetime=get_strong();
+    if(!prompts_ok_)co_return;
+    const auto source=category_filter();
+    if(action&&!repaste::valid_category(source)){manage_status_.Text(L"Select a category first.");co_return;}
+    try {
+        ContentDialog dialog;dialog.XamlRoot(manager_.Content().as<FrameworkElement>().XamlRoot());
+        dialog.Title(box_value(action==0?L"New category":action==1?L"Rename or move category":L"Delete category"));
+        dialog.PrimaryButtonText(action==2?L"Delete":L"Save");dialog.CloseButtonText(L"Cancel");
+        TextBox field;
+        if(action==2){
+            TextBlock note;note.Text(L"Prompts will be kept and moved to the parent category. Subcategories will be removed.");
+            note.TextWrapping(TextWrapping::Wrap);dialog.Content(note);
+        }else{
+            field.Header(box_value(L"Category path"));field.MaxLength(256);
+            field.PlaceholderText(L"Work/Code");
+            field.Text(action==1?hstring(source):source.empty()?hstring{}:hstring(source+L"/"));
+            dialog.Content(field);
+        }
+        if(co_await dialog.ShowAsync()!=ContentDialogResult::Primary)co_return;
+        auto paths=categories_;auto next=prompts_;auto choice=category_choice();std::wstring filter=source;
+        if(action==0){
+            const std::wstring destination=field.Text().c_str();
+            if(!repaste::new_category_valid(destination)||std::find(paths.begin(),paths.end(),destination)!=paths.end()){
+                manage_status_.Text(L"Enter a new valid category path.");co_return;
+            }
+            repaste::add_category_path(paths,destination);filter=destination;
+        }else if(action==1){
+            const std::wstring destination=field.Text().c_str();
+            if(!repaste::new_category_valid(destination)||repaste::category_under(destination,source)||
+                std::find(paths.begin(),paths.end(),destination)!=paths.end()){
+                manage_status_.Text(L"Choose a different, unused path outside this category.");co_return;
+            }
+            for(auto& p:paths)if(repaste::category_under(p,source))p=destination+p.substr(source.size());
+            for(auto& p:next)if(repaste::category_under(p.category,source))p.category=destination+p.category.substr(source.size());
+            if(repaste::category_under(choice,source))choice=destination+choice.substr(source.size());
+            repaste::add_category_path(paths,destination);filter=destination;
+        }else{
+            const auto parent=repaste::parent_category(source);
+            paths.erase(std::remove_if(paths.begin(),paths.end(),[&](const auto& path){return repaste::category_under(path,source);}),paths.end());
+            for(auto& p:next)if(repaste::category_under(p.category,source))p.category=parent;
+            if(repaste::category_under(choice,source))choice=parent;
+            filter=parent;
+        }
+        std::sort(paths.begin(),paths.end());paths.erase(std::unique(paths.begin(),paths.end()),paths.end());
+        if(!prompt_store_.save(next,paths)){manage_status_.Text(L"Could not save categories or storage limit reached.");co_return;}
+        categories_=std::move(paths);prompts_=std::move(next);refresh_categories(filter,choice);refresh_manager();
+        manage_status_.Text(L"Categories saved");
+    } catch(...) { if(manage_status_)manage_status_.Text(L"Could not update categories."); }
 }
 }

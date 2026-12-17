@@ -24,10 +24,12 @@ private:
     uint64_t plain_id_{}, displayed_thumbnail_{};
     repaste::PromptStore prompt_store_;
     std::vector<repaste::Prompt> prompts_;
+    std::vector<std::wstring> categories_;
+    Microsoft::UI::Xaml::Controls::ComboBox category_filter_{nullptr}, category_choice_{nullptr};
     bool prompts_loaded_{}, prompts_ok_{}, prompt_section_{};
     Microsoft::UI::Xaml::Window manager_{nullptr};
     Microsoft::UI::Xaml::Controls::ListView manage_list_{nullptr};
-    Microsoft::UI::Xaml::Controls::TextBox manage_search_{nullptr}, title_{nullptr}, body_{nullptr}, category_{nullptr};
+    Microsoft::UI::Xaml::Controls::TextBox manage_search_{nullptr}, title_{nullptr}, body_{nullptr};
     Microsoft::UI::Xaml::Controls::CheckBox favorite_{nullptr};
     Microsoft::UI::Xaml::Controls::TextBlock manage_status_{nullptr};
     std::vector<uint64_t> manage_ids_;
@@ -43,6 +45,10 @@ private:
     void edit_prompt(uint64_t id);
     void save_prompt(bool duplicate=false);
     void delete_prompt();
+    std::wstring category_filter() const;
+    std::wstring category_choice() const;
+    void refresh_categories(const std::wstring& filter,const std::wstring& choice);
+    winrt::fire_and_forget category_dialog(int action);
     void selection_changed();
     void key_down(Microsoft::UI::Xaml::Input::KeyRoutedEventArgs const& e);
     void key_up(Microsoft::UI::Xaml::Input::KeyRoutedEventArgs const& e);

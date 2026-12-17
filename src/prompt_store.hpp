@@ -15,8 +15,34 @@ struct Prompt {
     std::wstring title, text, category;
     bool favorite{};
 };
+inline bool category_under(const std::wstring& path,const std::wstring& root) {
+    return path==root || (!root.empty() && path.size()>root.size() && path.compare(0,root.size(),root)==0 && path[root.size()]==L'/');
+}
+inline std::wstring parent_category(const std::wstring& path) {
+    const auto pos=path.rfind(L'/');return pos==std::wstring::npos?L"":path.substr(0,pos);
+}
+inline bool valid_category(const std::wstring& path) {
+    return !path.empty()&&path.size()<=256&&path.find(L'\0')==std::wstring::npos;
+}
+inline bool new_category_valid(const std::wstring& path) {
+    if(!valid_category(path)||path.front()==L'/'||path.back()==L'/'||path.find(L"//")!=std::wstring::npos)return false;
+    size_t start=0;
+    while(start<path.size()){
+        const auto end=path.find(L'/',start);const auto part=path.substr(start,end==std::wstring::npos?end:end-start);
+        if(part.find_first_not_of(L" \t\r\n")==std::wstring::npos||part==L"."||part==L"..")return false;
+        if(end==std::wstring::npos)break;start=end+1;
+    }
+    return true;
+}
+inline void add_category_path(std::vector<std::wstring>& paths,std::wstring path) {
+    while(valid_category(path)){
+        if(std::find(paths.begin(),paths.end(),path)==paths.end())paths.push_back(path);
+        path=parent_category(path);
+    }
+    std::sort(paths.begin(),paths.end());
+}
 class PromptStore {
-    static constexpr DWORD magic=0x31505250;
+    static constexpr DWORD magic1=0x31505250, magic2=0x32505250;
     static constexpr size_t limit=8*1024*1024, max_count=1000;
     std::filesystem::path path_;
     static void put(std::vector<BYTE>& out,DWORD n) {
@@ -32,7 +58,7 @@ class PromptStore {
             p.title.find(L'\0')==std::wstring::npos && p.text.find(L'\0')==std::wstring::npos &&
             p.category.find(L'\0')==std::wstring::npos;
     }
-    static bool decode(const BYTE* data,size_t size,std::vector<Prompt>& result) {
+    static bool decode(const BYTE* data,size_t size,std::vector<Prompt>& result,std::vector<std::wstring>& categories) {
         if(size>limit)return false;
         size_t pos=0;
         auto read=[&](DWORD& n){if(size-pos<4)return false;std::memcpy(&n,data+pos,4);pos+=4;return true;};
@@ -42,7 +68,17 @@ class PromptStore {
             pos+=size_t(n)*sizeof(wchar_t);return true;
         };
         DWORD version{},count{};
-        if(!read(version)||version!=magic||!read(count)||count>max_count)return false;
+        if(!read(version)||(version!=magic1&&version!=magic2))return false;
+        std::vector<std::wstring> paths;
+        if(version==magic2){
+            DWORD n{};if(!read(n)||n>max_count)return false;
+            for(DWORD i=0;i<n;++i){
+                std::wstring path;
+                if(!read_text(path,256)||!valid_category(path)||std::find(paths.begin(),paths.end(),path)!=paths.end())return false;
+                paths.push_back(std::move(path));
+            }
+        }
+        if(!read(count)||count>max_count)return false;
         std::vector<Prompt> next;next.reserve(count);
         for(DWORD i=0;i<count;++i){
             DWORD id{},favorite{};Prompt p;
@@ -50,13 +86,15 @@ class PromptStore {
                !read_text(p.text,131072)||!read_text(p.category,256))return false;
             p.id=id;p.favorite=favorite!=0;
             if(!valid(p)||std::any_of(next.begin(),next.end(),[&](const auto& other){return other.id==p.id;}))return false;
+            if(version==magic1&&!p.category.empty())add_category_path(paths,p.category);
+            if(version==magic2&&!p.category.empty()&&std::find(paths.begin(),paths.end(),p.category)==paths.end())return false;
             next.push_back(std::move(p));
         }
-        if(pos!=size)return false;
-        result=std::move(next);return true;
+        if(pos!=size||paths.size()>max_count)return false;
+        std::sort(paths.begin(),paths.end());categories=std::move(paths);result=std::move(next);return true;
     }
 public:
-    bool open(std::vector<Prompt>& result) {
+    bool open(std::vector<Prompt>& result,std::vector<std::wstring>& categories) {
         PWSTR folder{};if(FAILED(SHGetKnownFolderPath(FOLDERID_LocalAppData,0,nullptr,&folder)))return false;
         path_=std::filesystem::path(folder)/L"RePaste";CoTaskMemFree(folder);
         std::error_code ec;std::filesystem::create_directories(path_,ec);if(ec)return false;
@@ -70,19 +108,21 @@ public:
         CloseHandle(f);if(!ok)return false;
         DATA_BLOB in{static_cast<DWORD>(encrypted.size()),encrypted.data()},out{};
         if(!CryptUnprotectData(&in,nullptr,nullptr,nullptr,nullptr,CRYPTPROTECT_UI_FORBIDDEN,&out))return false;
-        const bool decoded=decode(out.pbData,out.cbData,result);
+        const bool decoded=decode(out.pbData,out.cbData,result,categories);
         if(out.cbData)SecureZeroMemory(out.pbData,out.cbData);
         LocalFree(out.pbData);return decoded;
     }
-    bool save(const std::vector<Prompt>& items) {
-        if(path_.empty()||items.size()>max_count)return false;
-        size_t bytes=8;
+    bool save(const std::vector<Prompt>& items,const std::vector<std::wstring>& categories) {
+        if(path_.empty()||items.size()>max_count||categories.size()>max_count)return false;
+        size_t bytes=12;
+        for(const auto& path:categories){if(!valid_category(path))return false;bytes+=4+path.size()*sizeof(wchar_t);}
+        if(bytes>limit)return false;
         for(const auto& p:items){
-            if(!valid(p))return false;
+            if(!valid(p)||(!p.category.empty()&&std::find(categories.begin(),categories.end(),p.category)==categories.end()))return false;
             bytes+=20+(p.title.size()+p.text.size()+p.category.size())*sizeof(wchar_t);
             if(bytes>limit)return false;
         }
-        std::vector<BYTE> plain;plain.reserve(bytes);put(plain,magic);put(plain,static_cast<DWORD>(items.size()));
+        std::vector<BYTE> plain;plain.reserve(bytes);put(plain,magic2);put(plain,static_cast<DWORD>(categories.size()));for(const auto& path:categories)put_text(plain,path);put(plain,static_cast<DWORD>(items.size()));
         for(const auto& p:items){put(plain,static_cast<DWORD>(p.id));put(plain,p.favorite?1:0);put_text(plain,p.title);put_text(plain,p.text);put_text(plain,p.category);}
         DATA_BLOB in{static_cast<DWORD>(plain.size()),plain.data()},out{};
         const BOOL encrypted=CryptProtectData(&in,L"RePaste prompts",nullptr,nullptr,nullptr,CRYPTPROTECT_UI_FORBIDDEN,&out);

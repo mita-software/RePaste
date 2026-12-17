@@ -48,3 +48,6 @@ Use focused tests for deduplication, retention, search, backup integrity/migrati
 - Next: complete prompt categories and attachments, Management settings and navigation, and remaining clipboard gaps. Phase 0 risks and performance evidence remain open.
 
 - CI 50024918352: native build/tests passed; WinUI failed with C2663/C2737 because the generated Items() accessor is non-const while PanelView::selection() was const. Aligned interface and implementation signatures; rebuild pending.
+
+- Owner confirmed v0.0.11-preview builds and launches; CI 50025790336 and preview 50042247601 succeeded. Owner rejected excess development-style controls and inconsistent windows. Finish features first, then a focused end-user UI unification pass. Apply consistent patterns now; updated AGENTS.
+- Added independent hierarchical category paths with create/filter/assign/rename/move/delete subtree, preserving prompts in parent on deletion. PRP1 migrates to encrypted PRP2 on next save. Moved secondary Quick Panel and Management actions into menus and synchronized themes. Category tree visualization remains pending; CI and desktop validation pending.

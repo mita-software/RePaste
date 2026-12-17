@@ -19,7 +19,12 @@
   </Grid>
   <Grid Grid.Row="4" RowSpacing="6" ColumnSpacing="10"><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
    <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center"><Image x:Name="ImagePreview" Width="72" Height="54" Stretch="Uniform" Visibility="Collapsed" AutomationProperties.Name="Selected image preview"/><TextBlock x:Name="Status" VerticalAlignment="Center" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/></StackPanel>
-   <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center"><Button x:Name="SavePromptButton" Content="Save as prompt"/><Button x:Name="PinButton" Content="Pin" AutomationProperties.Name="Pin or unpin"/><Button x:Name="DeleteButton" Content="Delete"/><Button x:Name="CopyButton" Content="Copy"/><Button x:Name="PasteButton" Content="Paste" Style="{StaticResource AccentButtonStyle}"/></StackPanel>
+   <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center"><Button Content="More" AutomationProperties.Name="More actions"><Button.Flyout><MenuFlyout>
+    <MenuFlyoutItem x:Name="CopyButton" Text="Copy"/>
+    <MenuFlyoutItem x:Name="PinButton" Text="Pin"/>
+    <MenuFlyoutItem x:Name="SavePromptButton" Text="Save as prompt"/>
+    <MenuFlyoutItem x:Name="DeleteButton" Text="Delete"/>
+   </MenuFlyout></Button.Flyout></Button><Button x:Name="PasteButton" Content="Paste" Style="{StaticResource AccentButtonStyle}"/></StackPanel>
    <TextBlock Grid.Row="1" Grid.ColumnSpan="2" Text="Enter: paste  •  Shift+Enter: plain text  •  Ctrl+Enter: copy  •  Ctrl+P: pin" FontSize="12" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
   </Grid>
  </Grid>
