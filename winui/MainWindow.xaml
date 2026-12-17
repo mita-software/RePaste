@@ -6,8 +6,12 @@
    <ComboBox x:Name="Theme" Grid.Column="1" SelectedIndex="0" AutomationProperties.Name="Theme"><ComboBoxItem Content="System"/><ComboBoxItem Content="Light"/><ComboBoxItem Content="Dark"/></ComboBox>
    <Button x:Name="ManageButton" Grid.Column="2" Content="Manage"/>
   </Grid>
-  <ScrollViewer Grid.Row="1" HorizontalScrollMode="Enabled" HorizontalScrollBarVisibility="Auto" VerticalScrollMode="Disabled" VerticalScrollBarVisibility="Disabled"><StackPanel Orientation="Horizontal" Spacing="8"><RadioButton x:Name="ClipboardTab" Content="Clipboard" GroupName="section" IsChecked="True"/><RadioButton x:Name="PinnedTab" Content="Pinned" GroupName="section"/><RadioButton x:Name="PromptsTab" Content="AI Prompts" GroupName="section"/><Button x:Name="SecretsButton" Content="Secrets"/><RadioButton x:Name="RecentTab" Content="Recent" GroupName="section"/><RadioButton x:Name="EmojiTab" Content="Emoji" GroupName="section"/><RadioButton x:Name="KaomojiTab" Content="Kaomoji" GroupName="section"/><RadioButton x:Name="SymbolsTab" Content="Symbols" GroupName="section"/></StackPanel></ScrollViewer>
-  <TextBox x:Name="Search" Grid.Row="2" PlaceholderText="Search clipboard" MaxLength="256" AutomationProperties.Name="Search clipboard" TextReadingOrder="DetectFromContent"/>
+  <ScrollViewer Grid.Row="1" HorizontalScrollMode="Enabled" HorizontalScrollBarVisibility="Auto" VerticalScrollMode="Disabled" VerticalScrollBarVisibility="Disabled"><StackPanel Orientation="Horizontal" Spacing="8"><RadioButton x:Name="ClipboardTab" Content="Clipboard" GroupName="section" IsChecked="True"/><RadioButton x:Name="PinnedTab" Content="Pinned" GroupName="section"/><RadioButton x:Name="PromptsTab" Content="AI Prompts" GroupName="section"/><Button x:Name="SecretsButton" Content="Secrets"/><RadioButton x:Name="RecentTab" Content="Recent" GroupName="section"/><RadioButton x:Name="EmojiTab" Content="Emoji" GroupName="section"/><RadioButton x:Name="GifTab" Content="GIF" GroupName="section"/><RadioButton x:Name="KaomojiTab" Content="Kaomoji" GroupName="section"/><RadioButton x:Name="SymbolsTab" Content="Symbols" GroupName="section"/></StackPanel></ScrollViewer>
+  <Grid Grid.Row="2" ColumnSpacing="8"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+   <TextBox x:Name="Search" PlaceholderText="Search clipboard" MaxLength="256" AutomationProperties.Name="Search clipboard" TextReadingOrder="DetectFromContent"/>
+   <ComboBox x:Name="EmojiSource" Grid.Column="1" Visibility="Collapsed" SelectedIndex="0" AutomationProperties.Name="Emoji source"><ComboBoxItem Content="Windows"/><ComboBoxItem Content="Twemoji"/></ComboBox>
+   <Button x:Name="OnlineSearch" Grid.Column="2" Content="Search online" Visibility="Collapsed"/>
+  </Grid>
   <Grid Grid.Row="3">
    <ListView x:Name="Items" SelectionMode="Single">
     <ListView.ItemTemplate><DataTemplate><Border Padding="12,9" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
@@ -20,7 +24,7 @@
   <Grid Grid.Row="4" RowSpacing="6" ColumnSpacing="10"><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
    <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center"><Image x:Name="ImagePreview" Width="72" Height="54" Stretch="Uniform" Visibility="Collapsed" AutomationProperties.Name="Selected image preview"/><TextBlock x:Name="Status" VerticalAlignment="Center" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/></StackPanel>
    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center"><Button Content="More" AutomationProperties.Name="More actions"><Button.Flyout><MenuFlyout>
-    <MenuFlyoutItem x:Name="CopyButton" Text="Copy"/>
+    <MenuFlyoutItem x:Name="CopyButton" Text="Copy"/><MenuFlyoutItem x:Name="CopyArtwork" Text="Copy as image" Visibility="Collapsed"/><MenuFlyoutItem x:Name="MediaPreview" Text="Load preview" Visibility="Collapsed"/><MenuFlyoutItem x:Name="MediaSource" Text="Source and license" Visibility="Collapsed"/>
     <MenuFlyoutItem x:Name="PinButton" Text="Pin"/>
     <MenuFlyoutItem x:Name="SavePromptButton" Text="Save as prompt"/>
     <MenuFlyoutItem x:Name="DeleteButton" Text="Delete"/>

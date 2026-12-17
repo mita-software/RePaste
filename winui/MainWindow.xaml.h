@@ -6,6 +6,7 @@
 #include "../src/attachment_clipboard.hpp"
 #include "../src/recent_store.hpp"
 #include "vault_view.hpp"
+#include "online_media.hpp"
 #include <vector>
 namespace winrt::RePastePreview::implementation {
 struct MainWindow : MainWindowT<MainWindow>, repaste::frontend::PanelView {
@@ -28,6 +29,16 @@ private:
     repaste::RecentStore recent_;
     VaultView vault_;
     int section_{};
+    std::vector<repaste::online::Gif> gifs_;
+    repaste::online::Media media_;
+    Microsoft::UI::Xaml::Media::Imaging::BitmapImage media_bitmap_{nullptr};
+    uint64_t media_epoch_{},media_id_{};
+    bool online_busy_{};
+    void clear_media();
+    void render_gifs();
+    winrt::fire_and_forget search_online();
+    winrt::fire_and_forget preview_online();
+    void copy_online(bool copy_only);
     repaste::RecentKind selected_kind();
     uint64_t row_id();
     repaste::RecentKind plain_kind_{};
