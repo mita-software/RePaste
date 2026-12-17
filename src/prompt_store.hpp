@@ -11,7 +11,7 @@
 #include <memory>
 
 namespace repaste {
-inline constexpr size_t attachment_limit=32*1024*1024, attachment_count=16;
+inline constexpr size_t attachment_limit=8*1024*1024, attachment_count=16;
 struct Attachment {
     std::wstring name;
     std::shared_ptr<const std::vector<BYTE>> data;
@@ -59,7 +59,7 @@ inline void add_category_path(std::vector<std::wstring>& paths,std::wstring path
 }
 class PromptStore {
     static constexpr DWORD magic1=0x31505250, magic2=0x32505250, magic3=0x33505250;
-    static constexpr size_t limit=8*1024*1024, max_count=1000;
+    static constexpr size_t limit=32*1024*1024, max_count=1000;
     std::filesystem::path path_;
     static void put(std::vector<BYTE>& out,DWORD n) {
         auto p=reinterpret_cast<const BYTE*>(&n);out.insert(out.end(),p,p+sizeof(n));
