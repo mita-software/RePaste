@@ -1,5 +1,6 @@
 #pragma once
 #include "vault_crypto.hpp"
+#include "hello_key.hpp"
 #include <shlobj.h>
 #include <filesystem>
 #include <string>
@@ -110,9 +111,9 @@ public:
         auto read=[&](DWORD& v){if(plain.size()-pos<4)return false;std::memcpy(&v,plain.data()+pos,4);pos+=4;return true;};
         auto get=[&](Bytes& b,size_t max){DWORD len{};if(!read(len)||len>max||len>plain.size()-pos)return false;b.assign(plain.begin()+pos,plain.begin()+pos+len);pos+=len;return true;};
         DWORD m{},mode{},timeout{};SecretBytes primary;Bytes recovery,cipher;
-        if(!read(m)||m!=magic||!read(mode)||(mode!=1&&mode!=2)||!read(timeout)||timeout<10||timeout>3600||
-            !get(primary,76)||!get(recovery,76)||!get(cipher,limit+28)||pos!=plain.size()||cipher.size()<28)return false;
-        if((mode==1&&(primary.size()!=32||!recovery.empty()))||(mode==2&&(primary.size()!=76||recovery.size()!=76)))return false;
+        if(!read(m)||m!=magic||!read(mode)||(mode!=1&&mode!=2&&mode!=3)||!read(timeout)||timeout<10||timeout>3600||
+            !get(primary,hello::envelope_size)||!get(recovery,76)||!get(cipher,limit+28)||pos!=plain.size()||cipher.size()<28)return false;
+        if((mode==1&&(primary.size()!=32||!recovery.empty()))||(mode==2&&(primary.size()!=76||recovery.size()!=76))||(mode==3&&(!hello::valid(primary)||recovery.size()!=76)))return false;
         mode_=static_cast<VaultMode>(mode);timeout_=timeout;primary_.assign(primary.begin(),primary.end());recovery_=std::move(recovery);cipher_=std::move(cipher);
         loaded_=exists_=true;return true;
     }
@@ -128,37 +129,49 @@ public:
     void touch(){if(unlocked_)last_activity_=GetTickCount64();}
     bool expired() const{return unlocked_&&mode_!=VaultMode::open&&GetTickCount64()-last_activity_>=uint64_t(timeout_)*1000;}
     void lock(){records_.clear();vault_crypto::wipe(key_.value);unlocked_=false;last_activity_=0;}
+    Bytes hello_envelope() const {return mode_==VaultMode::hello?primary_:Bytes{};}
+    bool unlock_hello(const SecretKey& proof){return loaded_&&exists_&&mode_==VaultMode::hello&&GetTickCount64()>=retry_at_&&unlock_key(proof);}
     bool unlock(std::wstring_view credential={},bool recovery=false){
         if(!loaded_||!exists_||GetTickCount64()<retry_at_)return false;
         SecretKey candidate;
         if(mode_==VaultMode::open){
             if(recovery||primary_.size()!=32)return false;
             std::memcpy(candidate.value.data(),primary_.data(),32);
-        }else if(mode_==VaultMode::pin){
+        }else if(mode_==VaultMode::pin||(mode_==VaultMode::hello&&recovery)){
             if(!vault_crypto::unwrap(credential,recovery?recovery_:primary_,candidate,recovery?"RePaste recovery v1":"RePaste PIN v1"))return failed();
-        }else return false; // Hello is not implemented; never fall back.
+        }else return false; // No fallback from Hello.
         return unlock_key(candidate)||failed();
     }
     // Require the current PIN again before changing or weakening an existing protected mode.
     // Recovery can unlock but cannot silently change the policy.
-    bool configure(VaultMode mode,std::wstring_view pin,std::wstring_view recovery,UINT timeout,std::wstring_view current={},bool current_recovery=false){
-        if(!loaded_||mode==VaultMode::hello||(mode!=VaultMode::open&&mode!=VaultMode::pin)||timeout<10||timeout>3600)return false;
+    bool configure(VaultMode mode,std::wstring_view pin,std::wstring_view recovery,UINT timeout,std::wstring_view current={},bool current_recovery=false,const SecretKey* hello_proof=nullptr,hello::Enrollment* enrollment=nullptr){
+        if(!loaded_||(mode!=VaultMode::open&&mode!=VaultMode::pin&&mode!=VaultMode::hello)||timeout<10||timeout>3600)return false;
         if(exists_&&(!unlocked_||expired()))return false;
-        if(exists_&&mode_==VaultMode::pin){
-            if(current_recovery&&mode!=VaultMode::pin)return false;
+        if(exists_&&mode_!=VaultMode::open){
+            if(current_recovery&&mode==VaultMode::open)return false;
             SecretKey verified;
             if(GetTickCount64()<retry_at_)return false;
-            if(!vault_crypto::unwrap(current,current_recovery?recovery_:primary_,verified,current_recovery?"RePaste recovery v1":"RePaste PIN v1")||verified.value!=key_.value)return failed();
+            if(mode_==VaultMode::hello&&!current_recovery){if(!hello_proof||hello_proof->value!=key_.value)return failed();}
+            else if(!vault_crypto::unwrap(current,current_recovery?recovery_:primary_,verified,current_recovery?"RePaste recovery v1":"RePaste PIN v1")||verified.value!=key_.value)return failed();
         }else if(current_recovery)return false;
-        if(mode==VaultMode::pin&&(pin.size()<6||pin.size()>12||pin.find_first_not_of(L"0123456789")!=std::wstring_view::npos||recovery.size()<12||recovery.size()>256))return false;
+        if(mode==VaultMode::pin&&(pin.size()<6||pin.size()>12||pin.find_first_not_of(L"0123456789")!=std::wstring_view::npos))return false;
+        if(mode!=VaultMode::open&&(recovery.size()<12||recovery.size()>256))return false;
+        if(mode==VaultMode::hello&&(!enrollment||enrollment->committed||!hello::valid(enrollment->envelope)))return false;
         SecretKey next_key;SecretBytes plain,primary;Bytes recovery_wrap,cipher;
         // Rotate the data key when changing access policy.
-        if(!vault_crypto::random(next_key.value.data(),32)||!encode(records_,plain)||
+        if(mode==VaultMode::hello)next_key.value=enrollment->key.value;
+        else if(!vault_crypto::random(next_key.value.data(),32))return false;
+        if(!encode(records_,plain)||
             !vault_crypto::aead(true,next_key.value,plain.data(),plain.size(),cipher,"RePaste vault records v1"))return false;
         if(mode==VaultMode::open)primary.assign(next_key.value.begin(),next_key.value.end());
-        else if(!vault_crypto::wrap(pin,next_key.value,primary,"RePaste PIN v1")||
-                !vault_crypto::wrap(recovery,next_key.value,recovery_wrap,"RePaste recovery v1"))return false;
+        else {
+            if(mode==VaultMode::hello)primary.assign(enrollment->envelope.begin(),enrollment->envelope.end());
+            else if(!vault_crypto::wrap(pin,next_key.value,primary,"RePaste PIN v1"))return false;
+            if(!vault_crypto::wrap(recovery,next_key.value,recovery_wrap,"RePaste recovery v1"))return false;
+        }
         if(!persist(mode,primary,recovery_wrap,cipher,timeout))return false;
+        if(mode==VaultMode::hello)enrollment->committed=true;
+        if(mode_==VaultMode::hello)hello::revoke(primary_);
         vault_crypto::wipe(primary_);primary_.assign(primary.begin(),primary.end());recovery_=std::move(recovery_wrap);cipher_=std::move(cipher);
         key_.value=next_key.value;mode_=mode;timeout_=timeout;exists_=unlocked_=true;failures_=0;retry_at_=0;touch();return true;
     }

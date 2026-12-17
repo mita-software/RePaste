@@ -31,5 +31,9 @@ int main(){
     if(!vault_crypto::random(key.value.data(),32)||!vault_crypto::aead(true,key.value,data,3,encrypted,"test"))return 10;
     encrypted.back()^=1;
     if(vault_crypto::aead(false,key.value,encrypted.data(),encrypted.size(),plain,"test"))return 11;
+    // Synthetic envelope and failure policy checks, no real device key or prompt in CI.
+    vault_crypto::Bytes e(hello::envelope_size);e[0]=1;e[1]=1;
+    if(!hello::valid(e)||!hello::must_prompt(NTE_SILENT_CONTEXT)||hello::must_prompt(ERROR_SUCCESS)||hello::unsupported(NTE_SILENT_CONTEXT))return 15;
+    e[0]=4;if(hello::valid(e))return 16;
     return 0;
 }
