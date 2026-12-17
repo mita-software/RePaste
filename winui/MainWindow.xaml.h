@@ -2,6 +2,7 @@
 #include "pch.h"
 #include "MainWindow.g.h"
 #include "../src/frontend.hpp"
+#include "../src/prompt_store.hpp"
 #include <vector>
 namespace winrt::RePastePreview::implementation {
 struct MainWindow : MainWindowT<MainWindow>, repaste::frontend::PanelView {
@@ -21,6 +22,27 @@ private:
     std::vector<bool> pins_;
     bool loading_{}, shown_{}, composing_{}, exiting_{}, pinned_{};
     uint64_t plain_id_{}, displayed_thumbnail_{};
+    repaste::PromptStore prompt_store_;
+    std::vector<repaste::Prompt> prompts_;
+    bool prompts_loaded_{}, prompts_ok_{}, prompt_section_{};
+    Microsoft::UI::Xaml::Window manager_{nullptr};
+    Microsoft::UI::Xaml::Controls::ListView manage_list_{nullptr};
+    Microsoft::UI::Xaml::Controls::TextBox manage_search_{nullptr}, title_{nullptr}, body_{nullptr}, category_{nullptr};
+    Microsoft::UI::Xaml::Controls::CheckBox favorite_{nullptr};
+    Microsoft::UI::Xaml::Controls::TextBlock manage_status_{nullptr};
+    std::vector<uint64_t> manage_ids_;
+    uint64_t editing_{};
+    bool manage_loading_{};
+    bool ensure_prompts();
+    void render_prompts(uint64_t preferred=0);
+    void select_section(int section);
+    void transfer(bool copy_only=false,bool plain=false);
+    void open_manager(std::wstring prefill={});
+    void build_manager();
+    void refresh_manager(uint64_t preferred=0);
+    void edit_prompt(uint64_t id);
+    void save_prompt(bool duplicate=false);
+    void delete_prompt();
     void selection_changed();
     void key_down(Microsoft::UI::Xaml::Input::KeyRoutedEventArgs const& e);
     void key_up(Microsoft::UI::Xaml::Input::KeyRoutedEventArgs const& e);

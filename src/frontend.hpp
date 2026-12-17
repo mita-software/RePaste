@@ -26,6 +26,8 @@ void dismiss();
 void refresh_view(uint64_t preferred = 0);
 void section(bool pinned);
 void paste(bool copy_only = false, bool plain = false);
+void paste_text(const std::wstring& text, bool copy_only);
+std::wstring selected_clipboard_text(uint64_t id);
 void pin();
 void remove();
 void remember_size();

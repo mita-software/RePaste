@@ -1,11 +1,12 @@
 <Window x:Class="RePastePreview.MainWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
  <Grid x:Name="Root" Padding="16" RowSpacing="10" Background="{ThemeResource ApplicationPageBackgroundThemeBrush}">
   <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-  <Grid ColumnSpacing="12"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+  <Grid ColumnSpacing="12"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
    <TextBlock Text="RePaste" Style="{StaticResource SubtitleTextBlockStyle}" VerticalAlignment="Center"/>
    <ComboBox x:Name="Theme" Grid.Column="1" SelectedIndex="0" AutomationProperties.Name="Theme"><ComboBoxItem Content="System"/><ComboBoxItem Content="Light"/><ComboBoxItem Content="Dark"/></ComboBox>
+   <Button x:Name="ManageButton" Grid.Column="2" Content="Manage"/>
   </Grid>
-  <StackPanel Grid.Row="1" Orientation="Horizontal" Spacing="8"><RadioButton x:Name="ClipboardTab" Content="Clipboard" GroupName="section" IsChecked="True"/><RadioButton x:Name="PinnedTab" Content="Pinned" GroupName="section"/></StackPanel>
+  <StackPanel Grid.Row="1" Orientation="Horizontal" Spacing="8"><RadioButton x:Name="ClipboardTab" Content="Clipboard" GroupName="section" IsChecked="True"/><RadioButton x:Name="PinnedTab" Content="Pinned" GroupName="section"/><RadioButton x:Name="PromptsTab" Content="AI Prompts" GroupName="section"/></StackPanel>
   <TextBox x:Name="Search" Grid.Row="2" PlaceholderText="Search clipboard" MaxLength="256" AutomationProperties.Name="Search clipboard" TextReadingOrder="DetectFromContent"/>
   <Grid Grid.Row="3">
    <ListView x:Name="Items" SelectionMode="Single">
@@ -18,7 +19,7 @@
   </Grid>
   <Grid Grid.Row="4" RowSpacing="6" ColumnSpacing="10"><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
    <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center"><Image x:Name="ImagePreview" Width="72" Height="54" Stretch="Uniform" Visibility="Collapsed" AutomationProperties.Name="Selected image preview"/><TextBlock x:Name="Status" VerticalAlignment="Center" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/></StackPanel>
-   <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center"><Button x:Name="PinButton" Content="Pin" AutomationProperties.Name="Pin or unpin"/><Button x:Name="DeleteButton" Content="Delete"/><Button x:Name="CopyButton" Content="Copy"/><Button x:Name="PasteButton" Content="Paste" Style="{StaticResource AccentButtonStyle}"/></StackPanel>
+   <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center"><Button x:Name="SavePromptButton" Content="Save as prompt"/><Button x:Name="PinButton" Content="Pin" AutomationProperties.Name="Pin or unpin"/><Button x:Name="DeleteButton" Content="Delete"/><Button x:Name="CopyButton" Content="Copy"/><Button x:Name="PasteButton" Content="Paste" Style="{StaticResource AccentButtonStyle}"/></StackPanel>
    <TextBlock Grid.Row="1" Grid.ColumnSpan="2" Text="Enter: paste  •  Shift+Enter: plain text  •  Ctrl+Enter: copy  •  Ctrl+P: pin" FontSize="12" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
   </Grid>
  </Grid>

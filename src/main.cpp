@@ -432,14 +432,11 @@ bool copy_item(const Item& item, bool plain) {
     return ok;
 }
 
-void use_selection(bool copy_only, bool plain = false) {
-    const auto id = selected_id();
-    const auto found = std::find_if(history.begin(), history.end(), [=](const auto& item){ return item.id == id; });
-    if (found == history.end() || GetForegroundWindow() != ui_hwnd()) return;
+void transfer_item(const Item& item, bool copy_only, bool plain) {
+    if (GetForegroundWindow() != ui_hwnd()) return;
     const HWND old_target = target, old_focus = target_focus;
     const DWORD old_thread = target_thread, old_pid = target_pid;
     const bool was_foreground = GetForegroundWindow() == ui_hwnd();
-    const auto& item = *found;
     if (plain && item.text.empty()) { notify(L"No plain text representation."); return; }
     if (!copy_item(item, plain)) {
         notify(L"Clipboard unavailable. Try again.");
@@ -501,6 +498,11 @@ void use_selection(bool copy_only, bool plain = false) {
         notify(L"Automatic paste not confirmed. Item remains on clipboard.");
 }
 
+void use_selection(bool copy_only, bool plain = false) {
+    const auto id=selected_id();
+    const auto found=std::find_if(history.begin(),history.end(),[=](const auto& item){return item.id==id;});
+    if(found!=history.end())transfer_item(*found,copy_only,plain);
+}
 void navigate(int delta) {
     if (visible.empty()) return;
     const auto current = SendMessageW(list, LB_GETCURSEL, 0, 0);
@@ -846,6 +848,14 @@ void dismiss() { if (!shutting_down) ::hide(); }
 void refresh_view(uint64_t preferred) { if (!shutting_down) ::refresh(preferred); }
 void section(bool pinned) { if (!shutting_down) ::set_view(pinned); }
 void paste(bool copy_only, bool plain) { if (!shutting_down) ::use_selection(copy_only,plain); }
+void paste_text(const std::wstring& text,bool copy_only) {
+    if(shutting_down||text.empty()||text.size()>max_item_bytes/sizeof(wchar_t))return;
+    Item item;item.text=text;::transfer_item(item,copy_only,true);item.wipe();
+}
+std::wstring selected_clipboard_text(uint64_t id) {
+    const auto found=std::find_if(history.begin(),history.end(),[=](const auto& item){return item.id==id;});
+    return found==history.end()?std::wstring{}:found->text;
+}
 void pin() { if (!shutting_down) ::pin_selection(); }
 void remove() { if (!shutting_down) ::delete_selection(); }
 void remember_size() {
