@@ -31,6 +31,9 @@ using repaste::max_item_bytes;
 using repaste::max_history_bytes;
 repaste::HistoryStore store;
 repaste::WinVHook winv_hook;
+repaste::frontend::Shortcuts shortcuts;
+bool emoji_period_registered{},emoji_semicolon_registered{};
+constexpr int emoji_period_id=21,emoji_semicolon_id=22,prompts_hotkey_id=23,secrets_hotkey_id=24;
 repaste::ThumbnailWorker thumbnail_worker;
 std::vector<repaste::Thumbnail> thumbnails;
 repaste::Settings settings;
@@ -77,15 +80,44 @@ void notify(const wchar_t* message) {
 }
 
 void disable_winv() {
-    if (winv_registered) UnregisterHotKey(panel, winv_id);
-    else winv_hook.stop();
-    winv_registered = winv_enabled = false;
+    if(winv_registered)UnregisterHotKey(panel,winv_id);
+    if(emoji_period_registered)UnregisterHotKey(panel,emoji_period_id);
+    if(emoji_semicolon_registered)UnregisterHotKey(panel,emoji_semicolon_id);
+    if(shortcuts.prompts)UnregisterHotKey(panel,prompts_hotkey_id);
+    if(shortcuts.secrets)UnregisterHotKey(panel,secrets_hotkey_id);
+    winv_hook.stop();
+    winv_registered=winv_enabled=emoji_period_registered=emoji_semicolon_registered=false;
+    shortcuts={};
 }
-void toggle_winv() {
-    if (winv_enabled) { disable_winv(); return; }
-    winv_registered = RegisterHotKey(panel, winv_id, MOD_WIN | MOD_NOREPEAT, 'V') != FALSE;
-    winv_enabled = winv_registered || winv_hook.start(panel, winv_message);
-    if (!winv_enabled) notify(L"Win+V unavailable. Ctrl+Alt+V still works.");
+bool register_shortcuts(const repaste::frontend::Shortcuts& next){
+    unsigned mask=0;
+    shortcuts=next;
+    if(next.winv){winv_registered=RegisterHotKey(panel,winv_id,MOD_WIN|MOD_NOREPEAT,'V')!=FALSE;if(!winv_registered)mask|=1;}
+    if(next.emoji){
+        emoji_period_registered=RegisterHotKey(panel,emoji_period_id,MOD_WIN|MOD_NOREPEAT,VK_OEM_PERIOD)!=FALSE;
+        emoji_semicolon_registered=RegisterHotKey(panel,emoji_semicolon_id,MOD_WIN|MOD_NOREPEAT,VK_OEM_1)!=FALSE;
+        if(!emoji_period_registered)mask|=2;if(!emoji_semicolon_registered)mask|=4;
+    }
+    if(mask&&!winv_hook.start(panel,winv_message,mask)){disable_winv();return false;}
+    if((next.prompts&&!RegisterHotKey(panel,prompts_hotkey_id,MOD_CONTROL|MOD_ALT|MOD_NOREPEAT,next.prompts))||
+        (next.secrets&&!RegisterHotKey(panel,secrets_hotkey_id,MOD_CONTROL|MOD_ALT|MOD_NOREPEAT,next.secrets))){
+        disable_winv();return false;
+    }
+    winv_enabled=next.winv;return true;
+}
+bool configure_shortcuts(const repaste::frontend::Shortcuts& next){
+    const auto valid=[](UINT key){return !key||(key>='A'&&key<='Z'&&key!='V');};
+    if(!valid(next.prompts)||!valid(next.secrets)||(next.prompts&&next.prompts==next.secrets))return false;
+    const auto old=shortcuts;
+    if(old.winv==next.winv&&old.emoji==next.emoji&&old.prompts==next.prompts&&old.secrets==next.secrets)return true;
+    disable_winv();
+    if(register_shortcuts(next))return true;
+    if(!register_shortcuts(old))notify(L"Some previous shortcuts could not be restored.");
+    return false;
+}
+void toggle_winv(){
+    auto next=shortcuts;next.winv=!next.winv;
+    if(!configure_shortcuts(next))notify(L"Win+V unavailable. Ctrl+Alt+V still works.");
 }
 void save_history() {
     if (persistent) store.queue(history);
@@ -761,8 +793,14 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         info->ptMinTrackSize = {min_width, min_height};
         return 0;
     }
-    case WM_HOTKEY: if (wp == hotkey_id) show(); else if(wp == winv_id && winv_enabled) show(0); return 0;
-    case winv_message: if (winv_enabled) show(0); return 0;
+    case WM_HOTKEY:
+        if(wp==hotkey_id)show();
+        else if(wp==winv_id&&winv_enabled)show(0);
+        else if((wp==emoji_period_id||wp==emoji_semicolon_id)&&shortcuts.emoji)show(4);
+        else if(wp==prompts_hotkey_id&&shortcuts.prompts)show(2);
+        else if(wp==secrets_hotkey_id&&shortcuts.secrets)show(8);
+        return 0;
+    case winv_message: if(wp==0&&shortcuts.winv)show(0);else if(wp==4&&shortcuts.emoji)show(4);return 0;
     case thumbnail_message: {
         auto image=thumbnail_worker.take();
         if (image && std::any_of(history.begin(),history.end(),[&](const auto& item){return item.id==image->id;})) {
@@ -923,9 +961,29 @@ bool apply_clipboard_settings(const Settings& next){
     enforce_limits();save_history();if(ui_visible())::refresh();return true;
 }
 bool replace_winv(bool enabled){
-    if(shutting_down)return false;
-    if(enabled!=winv_enabled)toggle_winv();
-    return enabled==winv_enabled;
+    auto next=shortcuts;next.winv=enabled;return !shutting_down&&configure_shortcuts(next);
+}
+bool apply_shortcuts(const Shortcuts& next){return !shutting_down&&configure_shortcuts(next);}
+static constexpr wchar_t run_key[]=L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+static constexpr wchar_t run_value[]=L"RePaste";
+static std::wstring startup_command(){
+    std::wstring path(32768,L'\0');const DWORD n=GetModuleFileNameW(nullptr,path.data(),static_cast<DWORD>(path.size()));
+    if(!n||n>=path.size())return {};
+    path.resize(n);return L"\""+path+L"\"";
+}
+bool startup_enabled(){
+    wchar_t value[32770]{};DWORD bytes=sizeof(value);
+    if(RegGetValueW(HKEY_CURRENT_USER,run_key,run_value,RRF_RT_REG_SZ,nullptr,value,&bytes)!=ERROR_SUCCESS)return false;
+    return startup_command()==value;
+}
+bool set_startup(bool enabled){
+    HKEY key{};if(RegCreateKeyExW(HKEY_CURRENT_USER,run_key,0,nullptr,0,KEY_SET_VALUE,nullptr,&key,nullptr)!=ERROR_SUCCESS)return false;
+    LSTATUS status{};
+    if(enabled){
+        const auto command=startup_command();
+        status=command.empty()?ERROR_INVALID_DATA:RegSetValueExW(key,run_value,0,REG_SZ,reinterpret_cast<const BYTE*>(command.c_str()),static_cast<DWORD>((command.size()+1)*sizeof(wchar_t)));
+    }else status=RegDeleteValueW(key,run_value);
+    RegCloseKey(key);return status==ERROR_SUCCESS||(!enabled&&status==ERROR_FILE_NOT_FOUND);
 }
 bool paste(bool copy_only, bool plain) { return !shutting_down&&::use_selection(copy_only,plain); }
 bool paste_text(const std::wstring& text,bool copy_only) {
