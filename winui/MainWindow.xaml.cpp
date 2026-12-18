@@ -29,8 +29,8 @@ MainWindow::MainWindow() {
     AppWindow().Closing([this](auto const&,auto const& e){
         if (!exiting_) { e.Cancel(true); core::dismiss(); }
     });
-    Search().TextChanged([this](auto const&,auto const&){if (!loading_ && shown_ && (search_all_||section_!=7)) core::refresh_view();});
-    Search().TextCompositionStarted([this](auto const&,auto const&){composing_=true; plain_id_=0;});
+    Search().TextChanged([this](auto const&,auto const&){numbered_id_=0;if (!loading_ && shown_ && (search_all_||section_!=7)) core::refresh_view();});
+    Search().TextCompositionStarted([this](auto const&,auto const&){composing_=true; plain_id_=0; numbered_id_=0;});
     Search().TextCompositionEnded([this](auto const&,auto const&){composing_=false;});
     ClipboardTab().Checked([this](auto const&,auto const&){if (!loading_) select_section(0);});
     PinnedTab().Checked([this](auto const&,auto const&){if (!loading_) select_section(1);});
@@ -127,7 +127,7 @@ void MainWindow::activate_panel() {
 }
 void MainWindow::hide_panel() {
     if(!shown_)return;
-    shown_=false;plain_id_=0;composing_=false;clear_media();gifs_.clear();search_all_=false;
+    shown_=false;plain_id_=0;numbered_id_=0;composing_=false;clear_media();gifs_.clear();search_all_=false;
     loading_=true;SearchAll().IsChecked(box_value(false).as<Windows::Foundation::IReference<bool>>());loading_=false;
     AppWindow().Hide();
     loading_=true;Items().Items().Clear();visible_.clear();pins_.clear();kinds_.clear();Search().Text(L"");loading_=false;
@@ -169,10 +169,22 @@ void MainWindow::key_down(Input::KeyRoutedEventArgs const& e) {
     using Windows::System::VirtualKey;
     if(!shown_||composing_)return;
     const auto key=e.Key();
-    const bool ctrl=held(VK_CONTROL),shift=held(VK_SHIFT);
+    const bool ctrl=held(VK_CONTROL),shift=held(VK_SHIFT),alt=held(VK_MENU);
     const bool in_search=Search().FocusState()!=FocusState::Unfocused;
     const bool in_list=Items().FocusState()!=FocusState::Unfocused;
     if(key!=VirtualKey::Enter && key!=VirtualKey::Shift)plain_id_=0;
+    const auto digit=static_cast<unsigned>(key);
+    if(alt&&!ctrl&&!shift&&(in_search||in_list)&&digit>=0x31&&digit<=0x39){
+        numbered_id_=0;
+        const auto index=static_cast<size_t>(digit-0x31);
+        if(index<visible_.size()){
+            Items().SelectedIndex(static_cast<int>(index));
+            Items().ScrollIntoView(Items().SelectedItem());
+            numbered_id_=row_id();numbered_kind_=selected_kind();numbered_section_=section_;numbered_all_=search_all_;
+        }
+        e.Handled(true);return;
+    }
+    if(key!=VirtualKey::Menu)numbered_id_=0;
     if(key==VirtualKey::Escape) {
         if(!Search().Text().empty())Search().Text(L"");else core::dismiss();
     } else if(key==VirtualKey::F&&ctrl)Search().Focus(FocusState::Programmatic);
@@ -190,6 +202,11 @@ void MainWindow::key_down(Input::KeyRoutedEventArgs const& e) {
     e.Handled(true);
 }
 void MainWindow::key_up(Input::KeyRoutedEventArgs const& e) {
+    if(e.Key()==Windows::System::VirtualKey::Menu&&numbered_id_&&!(GetAsyncKeyState(VK_MENU)&0x8000)){
+        const auto id=numbered_id_;numbered_id_=0;
+        if(shown_&&!composing_&&section_==numbered_section_&&search_all_==numbered_all_&&id==row_id()&&numbered_kind_==selected_kind()&&!held(VK_CONTROL)&&!held(VK_SHIFT))transfer();
+        e.Handled(true);return;
+    }
     if(e.Key()==Windows::System::VirtualKey::Shift&&plain_id_&&!(GetAsyncKeyState(VK_SHIFT)&0x8000)) {
         const auto id=plain_id_;plain_id_=0;
         if(shown_&&!composing_&&id==row_id()&&plain_kind_==selected_kind())transfer(false,true);
@@ -202,6 +219,7 @@ bool MainWindow::ensure_prompts() {
     return prompts_ok_;
 }
 void MainWindow::select_section(int section) {
+    numbered_id_=0;
     if(section<0||section>8||!preferences_.visible(static_cast<unsigned>(section)))return;
     if(section==8){show_secrets();return;}
     clear_media();gifs_.clear();search_all_=false;
@@ -285,6 +303,7 @@ void MainWindow::render_extra(){
 }
 
 void MainWindow::set_search_all(bool enabled){
+    numbered_id_=0;
     if(!shown_||search_all_==enabled)return;
     search_all_=enabled;plain_id_=0;clear_media();gifs_.clear();
     core::refresh_view();Search().Focus(FocusState::Programmatic);

@@ -63,7 +63,10 @@ private:
     void sync_tabs();
     bool is_clipboard_selection();
     bool loading_{}, shown_{}, composing_{}, exiting_{}, pinned_{};
-    uint64_t plain_id_{}, displayed_thumbnail_{};
+    uint64_t plain_id_{}, displayed_thumbnail_{}, numbered_id_{};
+    repaste::RecentKind numbered_kind_{};
+    int numbered_section_{};
+    bool numbered_all_{};
     repaste::PromptStore prompt_store_;
     std::vector<repaste::Prompt> prompts_;
     std::vector<repaste::Attachment> draft_attachments_;
