@@ -18,7 +18,7 @@ Tabs: Clipboard, Pinned, AI Prompts, Secrets, Recent, Emoji, GIF, Kaomoji, Symbo
 
 One contextual search control; typing searches the current section. Search All searches local non-secret content, without contacting online services; deduplicate results from filtered views. Switching tabs clears the query. Secrets search is separate and accessible only when authorized. Online search is confined to the selected media section. Search handles Unicode, Persian/Arabic letter variants, half-space and short queries. Text and titles, category names and attachment filenames are searchable where relevant; OCR is not required.
 
-Keyboard behavior in the Quick Panel (configurable application shortcuts where practical):
+Keyboard behavior in the Quick Panel:
 
 | Key | Action |
 |---|---|
@@ -36,21 +36,21 @@ Keyboard behavior in the Quick Panel (configurable application shortcuts where p
 | Tab / Shift+Tab | Focus navigation |
 | Esc | Cancel/clear/dismiss as described above |
 
-Shortcuts must not interfere with text editing, PIN entry, IME composition or normal Windows shortcuts. Use visible focus indicators, contextual hints and accessible names. Native text controls are preferred. Compact cards show meaningful previews, relevant metadata and pin state; additional actions use context menus. The panel is resizable. Use system typography, accent, light/dark/high-contrast appearance and restrained animations; honor accessibility and reduced-motion settings. English UI initially; localization-ready with correct Persian/RTL content, Unicode, keyboard, touch and screen-reader support.
+Shortcuts must not interfere with text editing, PIN entry, IME composition or normal Windows shortcuts. Use visible focus indicators, contextual hints and accessible names. Native text controls are preferred. Compact cards show meaningful previews, relevant metadata and pin state; additional actions use context menus. The panel is resizable. Use system typography, accent, light/dark/high-contrast appearance and restrained animations; honor accessibility and reduced-motion settings. English UI initially; localization-ready with correct Persian/RTL content, Unicode, keyboard and screen-reader support.
 
 ## 3. Local content
 
 ### Clipboard
 
-Capture system clipboard changes event-driven, preserving supported text, HTML, image formats and RTF where feasible; an item can have several representations. Exclude file/folder copy operations from history while leaving normal Explorer and Ctrl+C/X/V behavior unchanged. Respect recognized private/no-history clipboard formats and excluded applications. Provide pause monitoring, deduplication, preview, pin/unpin, delete, clear unpinned history, text editing and plain-text paste. Show source application when reliably available. Persist history across restart. Configurable count, age and storage limits apply to unpinned history; pinned items survive ordinary clearing and eviction. Warn if protected items exhaust storage. Do not duplicate records for the Pinned view. Internal paste/copy operations must not cause duplicate capture or capture protected values. Windows history import is optional at first use, subject to supported API access and validation; failure must not block startup.
+Capture system clipboard changes event-driven, preserving supported text, HTML, image formats and RTF where feasible; an item can have several representations. Exclude file/folder copy operations from history while leaving normal Explorer and Ctrl+C/X/V behavior unchanged. Respect recognized private/no-history clipboard formats and excluded applications. Provide pause monitoring, deduplication, preview, pin/unpin, delete, clear unpinned history, text editing and plain-text paste. Persist history across restart. Configurable count and storage limits apply to unpinned history; pinned items survive ordinary clearing and eviction. Warn if protected items exhaust storage. Do not duplicate records for the Pinned view. Internal paste/copy operations must not cause duplicate capture or capture protected values.
 
 ### Recent
 
-A view of recently used RePaste content (not all externally copied content); reference original local items where applicable and omit deleted entries. May include recent prompts, clipboard items and media selections with minimal provider identifiers; no Secrets or secret usage records. Online media may become unavailable and must not be presented as a permanent offline library.
+A view of recently used RePaste content (not all externally copied content); reference original local items where applicable and omit deleted entries. May include recent prompts, clipboard items and local character selections; no Secrets or secret usage records. Online media may become unavailable and must not be presented as a permanent offline library.
 
 ### AI Prompts
 
-Each prompt has a title, text, one category, optional independent file/image attachments, favorite state and creation/update/use metadata. Manage hierarchical categories (create, rename, move, delete) and prompts (create, edit, delete, duplicate, move, search); no tags or template engine initially. Category deletion must not silently destroy prompts. Save a clipboard item as a prompt where applicable. Attachments are managed copies, not references to original files; deleting an original must not break a prompt. Support attachment selection, preview/open where safe, copying and drag/drop. Enter pastes prompt text; attachment transfer is explicit and separate unless a target demonstrably supports combined transfer. No AI service API or automatic submission. Clearing clipboard history never deletes prompts.
+Each prompt has a title, text, one category, optional independent file/image attachments, favorite state and creation/update metadata. Manage hierarchical categories (create, rename, move, delete) and prompts (create, edit, delete, duplicate, move, search); no tags or template engine initially. Category deletion must not silently destroy prompts. Save a clipboard item as a prompt where applicable. Attachments are managed copies, not references to original files; deleting an original must not break a prompt. Support attachment selection, preview/open where safe, copying and drag/drop import. Enter pastes prompt text; attachment transfer is explicit and separate unless a target demonstrably supports combined transfer. No AI service API or automatic submission. Clearing clipboard history never deletes prompts.
 
 ## 4. Secrets and data protection
 
@@ -73,13 +73,13 @@ Windows Emoji is the built-in/default source. The user can select one supported 
 
 ## 6. Backup and restore
 
-One versioned portable backup format, full or selective (history, pinned items, prompts/attachments, Secrets, settings). Support manual and optional scheduled backups to a chosen filesystem location, including synced folders. Require independently password-encrypted, authenticated backups of user content, including Secrets; no device-bound-only keys. Restore on another computer re-encrypts locally. Provide a single restore operation. Show which sections will be restored and obtain explicit confirmation before changing existing data. Do not offer separate restore modes or implement backup conflict resolution. Validate archive contents and integrity before changing live data, reject unsafe paths and excessive extraction, and preserve existing data on failure. Do not back up caches, authentication sessions or device-bound keys. Revalidate vault authentication policy on the destination without silently weakening it. Restoring a selective backup must not erase unrelated sections. Clear and uninstall operations must not delete backups by default.
+One versioned portable backup format, full or selective (history, pinned items, prompts/attachments, Secrets, settings). Support manual backups to a chosen filesystem location, including synced folders. Require independently password-encrypted, authenticated backups of user content, including Secrets; no device-bound-only keys. Restore on another computer re-encrypts locally. Provide a single restore operation. Show which sections will be restored and obtain explicit confirmation before changing existing data. Do not offer separate restore modes or implement backup conflict resolution. Validate archive contents and integrity before changing live data, reject unsafe paths and excessive extraction, and preserve existing data on failure. Do not back up caches, authentication sessions or device-bound keys. Revalidate vault authentication policy on the destination without silently weakening it. Restoring a selective backup must not erase unrelated sections. Clear and uninstall operations must not delete backups by default.
 
 ## 7. Windows integration
 
 Replacement and coexistence modes; separately enable replacement of Win+V and Win+. / Win+; (emoji aliases where applicable). Global shortcuts for prompts/Secrets are user-configurable; do not reserve Win+Shift+V or unrelated Windows shortcuts. Use ordinary hotkey registration when possible; intercept reserved combinations only if the prototype proves reliable. Report conflicts and provide alternative shortcuts without altering system policy. Releasing hooks on exit must restore Windows behavior. Keep existing Windows history/settings intact. No shell replacement, driver, injection, system file modification, mandatory elevation or Windows service.
 
-Use system clipboard, target tracking and native event notifications; no polling. Handle tray recreation after Explorer restart, session locking, suspend/resume, virtual desktops, per-monitor DPI, multi-monitor placement, theme changes and focus restrictions. Provide optional per-user start with Windows. Test normal and elevated targets; never claim universal automated paste. Preserve Ctrl+C/X/V and ordinary file transfer.
+Use system clipboard, target tracking and native event notifications; no polling. Handle tray recreation after Explorer restart, session locking, suspend/resume, per-monitor DPI, multi-monitor placement, theme changes and focus restrictions. Provide optional per-user start with Windows. Test normal and elevated targets; never claim universal automated paste. Preserve Ctrl+C/X/V and ordinary file transfer.
 
 ## 8. Performance acceptance targets
 
@@ -89,7 +89,7 @@ Proposed initial budgets, to be calibrated against measured Release x64 builds o
 |---|---|
 | Warm hotkey to usable Quick Panel | p95 <= 50 ms |
 | Keyboard navigation response | p95 <= 16 ms |
-| Local search, 100,000 representative items | p95 <= 50 ms to initial results |
+| Local search, representative supported history and prompt capacity | p95 <= 50 ms to initial results |
 | Idle private working set | 10–25 MiB target range |
 | Idle CPU | Near zero, no unnecessary periodic wakeups |
 | Scrolling | Smooth at 60 Hz minimum; adapt to higher refresh rates where feasible |
@@ -99,3 +99,7 @@ Measure cold startup separately, and check capture/paste responsiveness, large h
 ## 9. Distribution and exclusions
 
 Per-user installer, optional startup and shortcuts, upgrade preserving user data and explicit optional data removal on uninstall. User data separate from executable files. No separately installed runtime or database for normal execution. Build and test using standard free GitHub-hosted Windows runners on the public repository, publish installer/checksums through GitHub Releases after approval. No larger runners, paid workflows, routine Actions artifact uploads or Actions cache. Local build remains supported. Code signing deferred until stable distribution review; unsigned builds may trigger SmartScreen. Installer tooling/licensing must be checked before adoption. No automatic updater, portable edition, ARM64 build, dedicated cloud sync, OCR, prompt variables, password generator, browser extension, custom theme engine, or direct AI integration in the initial scope. No license selected yet; public visibility does not grant redistribution rights.
+
+## 10. Owner-approved scope exclusions
+
+Removed: scheduled backups, clipboard source application display, age-based retention, and prompt last-use metadata. Deferred until explicit owner approval: Windows history import, outbound attachment drag/drop, online GIF Recent entries, dedicated touch and virtual desktop support, internal shortcut customization, 100,000-item search benchmark, and SQLite/FTS5 migration. These are not current delivery requirements. Alt+1–9 paste remains in scope. Existing security, accessibility, global shortcut configuration and responsiveness requirements remain unchanged.
