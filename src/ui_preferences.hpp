@@ -8,7 +8,7 @@ struct UiPreferences {
     std::array<DWORD,9> order{0,1,2,8,3,4,7,5,6};
     bool visible(unsigned id) const{return id<9&&!(hidden&(1u<<id));}
     bool valid() const {
-        if(version!=1||theme>2||emoji>1||hidden>510+1||!visible(default_section)||replace_winv>1||
+        if(version!=1||theme>2||emoji>1||hidden>510+1||!visible(default_section)||default_section==8||replace_winv>1||
             (replace_winv&&!visible(0)))return false;
         unsigned seen=0;for(auto id:order){if(id>=9||(seen&(1u<<id)))return false;seen|=1u<<id;}
         return seen==511;

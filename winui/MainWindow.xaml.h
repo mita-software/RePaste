@@ -7,6 +7,7 @@
 #include "../src/recent_store.hpp"
 #include "vault_view.hpp"
 #include "online_media.hpp"
+#include "../src/ui_preferences.hpp"
 #include <vector>
 namespace winrt::RePastePreview::implementation {
 struct MainWindow : MainWindowT<MainWindow>, repaste::frontend::PanelView {
@@ -21,6 +22,9 @@ struct MainWindow : MainWindowT<MainWindow>, repaste::frontend::PanelView {
     void thumbnail_ready() override;
     void exit_app() override;
     void secure_lock() override;
+    void open_settings() override;
+    bool prepare_open(int requested_section) override;
+    void initialize_preferences();
 private:
     HWND hwnd_{};
     std::vector<uint64_t> visible_;
@@ -29,6 +33,15 @@ private:
     repaste::RecentStore recent_;
     VaultView vault_;
     int section_{};
+    repaste::UiPreferences preferences_;
+    bool preference_loading_{},settings_visible_{},preferences_valid_{true};
+    Microsoft::UI::Xaml::Controls::Grid manager_root_{nullptr};
+    Microsoft::UI::Xaml::Controls::Grid settings_root_{nullptr};
+    void apply_preferences();
+    void navigate_section(int delta);
+    void numbered_section(unsigned index);
+    void show_secrets();
+    void settings_page();
     std::vector<repaste::online::Gif> gifs_;
     repaste::online::Media media_;
     Microsoft::UI::Xaml::Media::Imaging::BitmapImage media_bitmap_{nullptr};

@@ -40,7 +40,7 @@ MainWindow::MainWindow() {
     SymbolsTab().Checked([this](auto const&,auto const&){if(!loading_)select_section(6);});
     GifTab().Checked([this](auto const&,auto const&){if(!loading_)select_section(7);});
     OnlineSearch().Click([this](auto const&,auto const&){search_online();});
-    EmojiSource().SelectionChanged([this](auto const&,auto const&){if(shown_&&section_==4){clear_media();selection_changed();}});
+    EmojiSource().SelectionChanged([this](auto const&,auto const&){if(preference_loading_)return;const int i=EmojiSource().SelectedIndex();if(i<0||i>1)return;auto next=preferences_;next.emoji=static_cast<DWORD>(i);if(repaste::save_ui_preferences(next))preferences_=next;else{preference_loading_=true;EmojiSource().SelectedIndex(preferences_.emoji);preference_loading_=false;Status().Text(L"Could not save preferences.");}if(shown_&&section_==4){clear_media();selection_changed();}});
     MediaPreview().Click([this](auto const&,auto const&){preview_online();});
     CopyArtwork().Click([this](auto const&,auto const&){copy_online(true);});
     MediaSource().Click([this](auto const&,auto const&){
@@ -49,12 +49,16 @@ MainWindow::MainWindow() {
         ShellExecuteW(hwnd_,L"open",url.c_str(),nullptr,nullptr,SW_SHOWNORMAL);
     });
     ManageButton().Click([this](auto const&,auto const&){open_manager();});
-    SecretsButton().Click([this](auto const&,auto const&){const auto destination=core::secret_target();core::dismiss();vault_.show(Root().RequestedTheme(),destination);});
+    SecretsButton().Click([this](auto const&,auto const&){show_secrets();});
     SavePromptButton().Click([this](auto const&,auto const&){auto text=core::selected_clipboard_text(selection());if(!text.empty())open_manager(std::move(text));});
     Theme().SelectionChanged([this](auto const&,auto const&){
-        const auto i=Theme().SelectedIndex();
+        if(preference_loading_)return;
+        const auto i=Theme().SelectedIndex();if(i<0||i>2)return;
+        auto next=preferences_;next.theme=static_cast<DWORD>(i);
+        if(!repaste::save_ui_preferences(next)){preference_loading_=true;Theme().SelectedIndex(preferences_.theme);preference_loading_=false;Status().Text(L"Could not save preferences.");return;}preferences_=next;
         Root().RequestedTheme(i==1?ElementTheme::Light:i==2?ElementTheme::Dark:ElementTheme::Default);
-        if(manager_)manager_.Content().as<FrameworkElement>().RequestedTheme(Root().RequestedTheme());
+        if(manager_root_)manager_root_.RequestedTheme(Root().RequestedTheme());
+        if(settings_root_)settings_root_.RequestedTheme(Root().RequestedTheme());
         vault_.theme(Root().RequestedTheme());
     });
     PinButton().Click([this](auto const&,auto const&){if(is_clipboard_selection())core::pin();});
@@ -167,8 +171,8 @@ void MainWindow::key_down(Input::KeyRoutedEventArgs const& e) {
     if(key==VirtualKey::Escape) {
         if(!Search().Text().empty())Search().Text(L"");else core::dismiss();
     } else if(key==VirtualKey::F&&ctrl)Search().Focus(FocusState::Programmatic);
-    else if(key==VirtualKey::Tab&&ctrl)select_section((section_+(shift?7:1))%8);
-    else if(ctrl&&static_cast<unsigned>(key)>=0x31&&static_cast<unsigned>(key)<=0x38)select_section(static_cast<int>(key)-0x31);
+    else if(key==VirtualKey::Tab&&ctrl)navigate_section(shift?-1:1);
+    else if(ctrl&&static_cast<unsigned>(key)>=0x31&&static_cast<unsigned>(key)<=0x39)numbered_section(static_cast<unsigned>(key)-0x31);
     else if(key==VirtualKey::P&&ctrl&&is_clipboard_selection())core::pin();
     else if(key==VirtualKey::Delete&&in_list&&is_clipboard_selection())core::remove();
     else if(key==VirtualKey::Enter&&in_search&&section_==7&&!ctrl&&!shift) {search_online();}
@@ -193,6 +197,8 @@ bool MainWindow::ensure_prompts() {
     return prompts_ok_;
 }
 void MainWindow::select_section(int section) {
+    if(section<0||section>8||!preferences_.visible(static_cast<unsigned>(section)))return;
+    if(section==8){show_secrets();return;}
     clear_media();gifs_.clear();section_=section;prompt_section_=section==2;plain_id_=0;
     if(section==7){clear_query();render_gifs();}
     else if(section>=3){clear_query();render_extra();}
@@ -357,10 +363,159 @@ void MainWindow::copy_online(bool copy_only){
     core::paste_media(media_.png,media_.gif,copy_only);
 }
 
+
+void MainWindow::initialize_preferences(){
+    preferences_valid_=repaste::load_ui_preferences(preferences_);
+    apply_preferences();
+    if(preferences_.replace_winv&&!core::replace_winv(true)){
+        // Retain the requested preference; report conflict and keep the fallback hotkey.
+        Status().Text(L"Win+V unavailable. Use Ctrl+Alt+V.");
+    }
+}
+void MainWindow::apply_preferences(){
+    preference_loading_=true;
+    Theme().SelectedIndex(preferences_.theme);EmojiSource().SelectedIndex(preferences_.emoji);
+    const auto theme=preferences_.theme==1?ElementTheme::Light:preferences_.theme==2?ElementTheme::Dark:ElementTheme::Default;
+    Root().RequestedTheme(theme);vault_.theme(theme);
+    if(manager_root_)manager_root_.RequestedTheme(theme);
+    if(settings_root_)settings_root_.RequestedTheme(theme);
+    const bool was_loading=loading_;loading_=true;
+    auto children=TabStrip().Children();
+    UIElement tabs[]{ClipboardTab(),PinnedTab(),PromptsTab(),RecentTab(),EmojiTab(),KaomojiTab(),SymbolsTab(),GifTab(),SecretsButton()};
+    children.Clear();
+    for(auto id:preferences_.order)if(preferences_.visible(id))children.Append(tabs[id]);
+    loading_=was_loading;preference_loading_=false;
+}
+bool MainWindow::prepare_open(int requested_section){
+    const auto id=requested_section>=0&&preferences_.visible(static_cast<unsigned>(requested_section))?
+        requested_section:static_cast<int>(preferences_.default_section);
+    // A Secrets default opens the vault explicitly after the panel is foreground.
+    section_=id==8?0:id;prompt_section_=section_==2;return section_==1;
+}
+void MainWindow::show_secrets(){
+    if(!preferences_.visible(8))return;
+    const auto destination=core::secret_target();
+    core::dismiss();vault_.show(Root().RequestedTheme(),destination);
+}
+void MainWindow::navigate_section(int delta){
+    const auto& order=preferences_.order;
+    const auto it=std::find(order.begin(),order.end(),static_cast<DWORD>(section_));
+    int i=it==order.end()?0:static_cast<int>(it-order.begin());
+    for(int count=0;count<9;++count){i=(i+delta+9)%9;if(preferences_.visible(order[size_t(i)])){select_section(static_cast<int>(order[size_t(i)]));return;}}
+}
+void MainWindow::numbered_section(unsigned index){
+    unsigned n=0;for(auto id:preferences_.order)if(preferences_.visible(id)){if(n++==index){select_section(static_cast<int>(id));return;}}
+}
+void MainWindow::open_settings(){
+    core::dismiss();
+    if(!manager_){ensure_prompts();build_manager();}
+    manager_visible_=false;++draft_epoch_;request_attachment_preview();
+    settings_visible_=true;settings_page();manager_.Activate();
+}
+void MainWindow::settings_page(){
+    auto draft=std::make_shared<repaste::UiPreferences>(preferences_);
+    auto clip=core::clipboard_settings();
+    auto root=Grid();root.Padding(Thickness{20,20,20,20});root.RowSpacing(10);root.RequestedTheme(Root().RequestedTheme());
+    RowDefinition top;top.Height(GridLength{1,GridUnitType::Auto});root.RowDefinitions().Append(top);
+    RowDefinition middle;middle.Height(GridLength{1,GridUnitType::Star});root.RowDefinitions().Append(middle);
+    RowDefinition bottom;bottom.Height(GridLength{1,GridUnitType::Auto});root.RowDefinitions().Append(bottom);
+    StackPanel heading;heading.Orientation(Orientation::Horizontal);heading.Spacing(12);
+    Button back;back.Content(box_value(L"AI Prompts"));heading.Children().Append(back);
+    TextBlock title;title.Text(L"Settings");title.FontSize(24);heading.Children().Append(title);root.Children().Append(heading);
+    StackPanel page;page.Spacing(12);
+    auto label=[&](const wchar_t* value){TextBlock t;t.Text(value);t.FontSize(18);page.Children().Append(t);};
+    auto combo=[&](const wchar_t* caption,std::initializer_list<const wchar_t*> options,int selected){
+        ComboBox box;box.Header(box_value(caption));for(auto value:options)box.Items().Append(box_value(value));
+        box.SelectedIndex(selected);page.Children().Append(box);return box;
+    };
+    auto number=[&](const wchar_t* caption,UINT value){
+        NumberBox box;box.Header(box_value(caption));box.Value(value);box.SpinButtonPlacementMode(NumberBoxSpinButtonPlacementMode::Inline);
+        page.Children().Append(box);return box;
+    };
+    label(L"Appearance");
+    auto theme=combo(L"Theme",{L"System",L"Light",L"Dark"},draft->theme);
+    auto emoji=combo(L"Emoji source",{L"Windows",L"Twemoji"},draft->emoji);
+    label(L"Quick Panel");
+    TextBlock hint;hint.Text(L"Choose visible sections and their order. The default section must remain visible.");hint.TextWrapping(TextWrapping::Wrap);page.Children().Append(hint);
+    ListView list;list.MaxHeight(300);list.SelectionMode(ListViewSelectionMode::Single);page.Children().Append(list);
+    ComboBox default_box;default_box.Header(box_value(L"Default section"));page.Children().Append(default_box);
+    auto refresh=[draft,list,default_box](){
+        const int previous=list.SelectedIndex();list.Items().Clear();default_box.Items().Clear();
+        int selected=-1;
+        for(size_t i=0;i<draft->order.size();++i){
+            const auto id=draft->order[i];
+            list.Items().Append(box_value(hstring(std::wstring(draft->visible(id)?L"Visible  ·  ":L"Hidden  ·  ")+repaste::section_names[id])));
+            if(draft->visible(id)&&id!=8){
+                if(id==draft->default_section)selected=static_cast<int>(default_box.Items().Size());
+                default_box.Items().Append(box_value(hstring(repaste::section_names[id])));
+            }
+        }
+        list.SelectedIndex(previous>=0?previous:0);
+        default_box.SelectedIndex(selected>=0?selected:0);
+    };
+    refresh();
+    auto remember_default=[draft,default_box](){
+        const int index=default_box.SelectedIndex();int n=0;
+        for(auto id:draft->order)if(draft->visible(id)&&id!=8){if(n++==index){draft->default_section=id;return;}}
+    };
+    StackPanel actions;actions.Orientation(Orientation::Horizontal);actions.Spacing(8);page.Children().Append(actions);
+    Button up;up.Content(box_value(L"Move up"));actions.Children().Append(up);
+    Button down;down.Content(box_value(L"Move down"));actions.Children().Append(down);
+    Button toggle;toggle.Content(box_value(L"Show / hide"));actions.Children().Append(toggle);
+    Button reset;reset.Content(box_value(L"Restore defaults"));actions.Children().Append(reset);
+    auto move=[draft,list,refresh,remember_default](int delta){
+        const int i=list.SelectedIndex(),j=i+delta;if(i<0||j<0||j>=9)return;remember_default();
+        std::swap(draft->order[size_t(i)],draft->order[size_t(j)]);refresh();list.SelectedIndex(j);
+    };
+    up.Click([move](auto const&,auto const&){move(-1);});down.Click([move](auto const&,auto const&){move(1);});
+    toggle.Click([draft,list,refresh,remember_default](auto const&,auto const&){
+        const int i=list.SelectedIndex();if(i<0||i>=9)return;remember_default();
+        const auto id=draft->order[size_t(i)];const auto next=draft->hidden^(1u<<id);
+        if((next&255u)==255u)return; // Keep a usable ordinary default section.
+        draft->hidden=next;
+        if(!draft->visible(draft->default_section))for(auto section:draft->order)if(section!=8&&draft->visible(section)){draft->default_section=section;break;}
+        refresh();
+    });
+    reset.Click([draft,refresh](auto const&,auto const&){repaste::UiPreferences defaults;draft->order=defaults.order;draft->hidden=0;draft->default_section=0;refresh();});
+    CheckBox winv;winv.Content(box_value(L"Replace Windows clipboard shortcut (Win+V)"));winv.IsChecked(box_value(draft->replace_winv!=0).as<Windows::Foundation::IReference<bool>>());page.Children().Append(winv);
+    label(L"Clipboard");
+    auto count=number(L"Maximum unpinned items",clip.count);count.Minimum(1);count.Maximum(repaste::max_items);
+    auto storage=number(L"Storage limit (MiB)",clip.megabytes);storage.Minimum(1);storage.Maximum(repaste::max_history_bytes/(1024*1024));
+    CheckBox thumbs;thumbs.Content(box_value(L"Image thumbnails"));thumbs.IsChecked(box_value(clip.thumbnails).as<Windows::Foundation::IReference<bool>>());page.Children().Append(thumbs);
+    TextBox excluded;excluded.Header(box_value(L"Excluded applications (executable names, one per line)"));excluded.AcceptsReturn(true);excluded.MaxLength(4096);excluded.MinHeight(80);excluded.Text(hstring(clip.exclusions));page.Children().Append(excluded);
+    TextBlock warning;warning.Text(L"Reducing limits may permanently remove unpinned history. Pinned items are kept.");warning.TextWrapping(TextWrapping::Wrap);page.Children().Append(warning);
+    ScrollViewer scroll;scroll.Content(page);Grid::SetRow(scroll,1);root.Children().Append(scroll);
+    StackPanel footer;footer.Spacing(8);
+    TextBlock status;status.TextWrapping(TextWrapping::Wrap);if(!preferences_valid_)status.Text(L"Preferences could not be loaded. Saving will replace them.");
+    footer.Children().Append(status);
+    Button save;save.Content(box_value(L"Save settings"));footer.Children().Append(save);Grid::SetRow(footer,2);root.Children().Append(footer);
+    back.Click([this](auto const&,auto const&){open_manager();});
+    save.Click([this,draft,theme,emoji,count,storage,thumbs,excluded,winv,status,remember_default](auto const&,auto const&){
+        remember_default();
+        auto next=*draft;next.theme=static_cast<DWORD>(theme.SelectedIndex());next.emoji=static_cast<DWORD>(emoji.SelectedIndex());
+        const auto checked=winv.IsChecked();next.replace_winv=checked&&checked.Value()?1:0;
+        if(!next.valid()||next.default_section==8){status.Text(L"Keep the default section visible and disable Win+V replacement if Clipboard is hidden.");return;}
+        const double n=count.Value(),mb=storage.Value();
+        if(!(n>=1&&n<=repaste::max_items&&mb>=1&&mb<=repaste::max_history_bytes/(1024*1024))||
+            n!=static_cast<UINT>(n)||mb!=static_cast<UINT>(mb)){status.Text(L"Enter whole numbers within the limits.");return;}
+        repaste::Settings clipboard;clipboard.count=static_cast<UINT>(n);clipboard.megabytes=static_cast<UINT>(mb);
+        auto thumb=thumbs.IsChecked();clipboard.thumbnails=thumb&&thumb.Value();clipboard.exclusions=excluded.Text().c_str();
+        const auto old=preferences_;
+        if(!core::replace_winv(next.replace_winv!=0)){status.Text(L"Win+V is unavailable. Settings unchanged.");return;}
+        if(!repaste::save_ui_preferences(next)){core::replace_winv(old.replace_winv!=0);status.Text(L"Could not save preferences.");return;}
+        if(!core::apply_clipboard_settings(clipboard)){
+            repaste::save_ui_preferences(old);core::replace_winv(old.replace_winv!=0);status.Text(L"Could not save clipboard settings.");return;
+        }
+        preferences_=next;preferences_valid_=true;apply_preferences();status.Text(L"Settings saved.");
+    });
+    settings_root_=root;manager_.Content(root);
+}
+
 void MainWindow::open_manager(std::wstring prefill) {
     core::dismiss();
     ensure_prompts();
     if(!manager_)build_manager();
+    settings_visible_=false;manager_.Content(manager_root_);
     manager_visible_=true;
     manager_.Activate();
     refresh_manager();
@@ -379,6 +534,8 @@ void MainWindow::build_manager() {
     category_filter_=ComboBox();category_filter_.HorizontalAlignment(HorizontalAlignment::Stretch);browser.Children().Append(category_filter_);
     StackPanel tools;tools.Orientation(Orientation::Horizontal);tools.Spacing(8);
     Button add;add.Content(box_value(L"New prompt"));tools.Children().Append(add);
+    Button settings_button;settings_button.Content(box_value(L"Settings"));tools.Children().Append(settings_button);
+    settings_button.Click([this](auto const&,auto const&){open_settings();});
     Button category_menu;category_menu.Content(box_value(L"Categories"));
     MenuFlyout category_actions;
     MenuFlyoutItem create_category;create_category.Text(L"New category");
@@ -426,11 +583,12 @@ void MainWindow::build_manager() {
     editor.Children().Append(actions);
     manage_status_=TextBlock();manage_status_.TextWrapping(TextWrapping::Wrap);editor.Children().Append(manage_status_);
     ScrollViewer scroll;scroll.Content(editor);Grid::SetColumn(scroll,1);root.Children().Append(scroll);
+    manager_root_=root;
     manager_.Content(root);
     HWND handle{};manager_.as<IWindowNative>()->get_WindowHandle(&handle);
     const UINT dpi=GetDpiForWindow(handle);
     SetWindowPos(handle,nullptr,0,0,MulDiv(900,dpi,96),MulDiv(620,dpi,96),SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE);
-    manager_.AppWindow().Closing([this](auto const&,auto const& e){if(!exiting_){e.Cancel(true);manager_visible_=false;++draft_epoch_;request_attachment_preview();manager_.AppWindow().Hide();}});
+    manager_.AppWindow().Closing([this](auto const&,auto const& e){if(!exiting_){e.Cancel(true);manager_visible_=false;settings_visible_=false;++draft_epoch_;request_attachment_preview();manager_.AppWindow().Hide();}});
     manage_search_.TextChanged([this](auto const&,auto const&){refresh_manager();});
     category_filter_.SelectionChanged([this](auto const&,auto const&){if(!manage_loading_)refresh_manager();});
     create_category.Click([this](auto const&,auto const&){category_dialog(0);});
