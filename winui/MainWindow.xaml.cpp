@@ -15,6 +15,7 @@ using namespace Microsoft::UI::Xaml;
 using namespace Microsoft::UI::Xaml::Controls;
 namespace core=repaste::frontend;
 static bool held(int key) { return (GetKeyState(key)&0x8000)!=0; }
+static core::Shortcuts shortcuts_for(const repaste::UiPreferences& p){return {p.replace_winv!=0,p.replace_emoji!=0,p.prompts_key,p.secrets_key};}
 static bool matches_prompt(const repaste::Prompt& p,const std::wstring& q) {
     return repaste::matches(p.title,q)||repaste::matches(p.text,q)||repaste::matches(p.category,q)||
         std::any_of(p.attachments.begin(),p.attachments.end(),[&](const auto& a){return repaste::matches(a.name,q);});
@@ -28,7 +29,7 @@ MainWindow::MainWindow() {
     AppWindow().Closing([this](auto const&,auto const& e){
         if (!exiting_) { e.Cancel(true); core::dismiss(); }
     });
-    Search().TextChanged([this](auto const&,auto const&){if (!loading_ && shown_ && section_!=7) core::refresh_view();});
+    Search().TextChanged([this](auto const&,auto const&){if (!loading_ && shown_ && (search_all_||section_!=7)) core::refresh_view();});
     Search().TextCompositionStarted([this](auto const&,auto const&){composing_=true; plain_id_=0;});
     Search().TextCompositionEnded([this](auto const&,auto const&){composing_=false;});
     ClipboardTab().Checked([this](auto const&,auto const&){if (!loading_) select_section(0);});
@@ -40,6 +41,8 @@ MainWindow::MainWindow() {
     SymbolsTab().Checked([this](auto const&,auto const&){if(!loading_)select_section(6);});
     GifTab().Checked([this](auto const&,auto const&){if(!loading_)select_section(7);});
     OnlineSearch().Click([this](auto const&,auto const&){search_online();});
+    SearchAll().Checked([this](auto const&,auto const&){if(!loading_)set_search_all(true);});
+    SearchAll().Unchecked([this](auto const&,auto const&){if(!loading_)set_search_all(false);});
     EmojiSource().SelectionChanged([this](auto const&,auto const&){if(preference_loading_)return;const int i=EmojiSource().SelectedIndex();if(i<0||i>1)return;auto next=preferences_;next.emoji=static_cast<DWORD>(i);if(repaste::save_ui_preferences(next))preferences_=next;else{preference_loading_=true;EmojiSource().SelectedIndex(preferences_.emoji);preference_loading_=false;Status().Text(L"Could not save preferences.");}if(shown_&&section_==4){clear_media();selection_changed();}});
     MediaPreview().Click([this](auto const&,auto const&){preview_online();});
     CopyArtwork().Click([this](auto const&,auto const&){copy_online(true);});
@@ -86,6 +89,7 @@ uint64_t MainWindow::row_id() {
 }
 void MainWindow::render(const std::vector<repaste::Item>& history,bool pinned,uint64_t preferred) {
     if (loading_) return;
+    if(search_all_){render_all();return;}
     if(section_==7){render_gifs();return;}
     if(section_>=3){render_extra();return;}
     if(prompt_section_){render_prompts(preferred);return;}
@@ -112,7 +116,7 @@ void MainWindow::render(const std::vector<repaste::Item>& history,bool pinned,ui
     EmptyState().Visibility(visible_.empty()?Visibility::Visible:Visibility::Collapsed);
     loading_=false;selection_changed();
 }
-void MainWindow::status_text(const std::wstring& text) { if(section_<2)Status().Text(hstring(text)); }
+void MainWindow::status_text(const std::wstring& text) { if(!search_all_&&section_<2)Status().Text(hstring(text)); }
 void MainWindow::clear_query() {
     loading_=true;Search().Text(L"");loading_=false;
 }
@@ -123,7 +127,8 @@ void MainWindow::activate_panel() {
 }
 void MainWindow::hide_panel() {
     if(!shown_)return;
-    shown_=false;plain_id_=0;composing_=false;clear_media();gifs_.clear();
+    shown_=false;plain_id_=0;composing_=false;clear_media();gifs_.clear();search_all_=false;
+    loading_=true;SearchAll().IsChecked(box_value(false).as<Windows::Foundation::IReference<bool>>());loading_=false;
     AppWindow().Hide();
     loading_=true;Items().Items().Clear();visible_.clear();pins_.clear();kinds_.clear();Search().Text(L"");loading_=false;
     ImagePreview().Source(nullptr);ImagePreview().Visibility(Visibility::Collapsed);displayed_thumbnail_=0;
@@ -136,7 +141,7 @@ void MainWindow::selection_changed() {
     PinButton().IsEnabled(has&&is_clipboard_selection());DeleteButton().IsEnabled(has&&is_clipboard_selection());CopyButton().IsEnabled(has);PasteButton().IsEnabled(has);
     SavePromptButton().IsEnabled(has&&is_clipboard_selection());
     PinButton().Text(has&&pins_[size_t(index)]?L"Unpin":L"Pin");
-    const bool gif=section_==7,twemoji=section_==4&&EmojiSource().SelectedIndex()==1;
+    const bool gif=!search_all_&&section_==7,twemoji=!search_all_&&section_==4&&EmojiSource().SelectedIndex()==1;
     if(media_id_!=row_id())clear_media();
     MediaPreview().Visibility(gif||twemoji?Visibility::Visible:Visibility::Collapsed);
     MediaSource().Visibility(gif||twemoji?Visibility::Visible:Visibility::Collapsed);
@@ -145,7 +150,7 @@ void MainWindow::selection_changed() {
     thumbnail_ready();
 }
 void MainWindow::thumbnail_ready() {
-    if(section_==7||(section_==4&&EmojiSource().SelectedIndex()==1))return;
+    if(!search_all_&&(section_==7||(section_==4&&EmojiSource().SelectedIndex()==1)))return;
     const auto id=selection();
     if(id!=displayed_thumbnail_) {
         ImagePreview().Source(nullptr);ImagePreview().Visibility(Visibility::Collapsed);displayed_thumbnail_=0;
@@ -175,7 +180,7 @@ void MainWindow::key_down(Input::KeyRoutedEventArgs const& e) {
     else if(ctrl&&static_cast<unsigned>(key)>=0x31&&static_cast<unsigned>(key)<=0x39)numbered_section(static_cast<unsigned>(key)-0x31);
     else if(key==VirtualKey::P&&ctrl&&is_clipboard_selection())core::pin();
     else if(key==VirtualKey::Delete&&in_list&&is_clipboard_selection())core::remove();
-    else if(key==VirtualKey::Enter&&in_search&&section_==7&&!ctrl&&!shift) {search_online();}
+    else if(key==VirtualKey::Enter&&in_search&&!search_all_&&section_==7&&!ctrl&&!shift) {search_online();}
     else if(key==VirtualKey::Enter&&(in_search||in_list)) {
         if(shift&&!ctrl){plain_id_=row_id();plain_kind_=selected_kind();}else transfer(ctrl);
     } else if(in_search&&(key==VirtualKey::Up||key==VirtualKey::Down)&&!visible_.empty()) {
@@ -199,7 +204,9 @@ bool MainWindow::ensure_prompts() {
 void MainWindow::select_section(int section) {
     if(section<0||section>8||!preferences_.visible(static_cast<unsigned>(section)))return;
     if(section==8){show_secrets();return;}
-    clear_media();gifs_.clear();section_=section;prompt_section_=section==2;plain_id_=0;
+    clear_media();gifs_.clear();search_all_=false;
+    loading_=true;SearchAll().IsChecked(box_value(false).as<Windows::Foundation::IReference<bool>>());loading_=false;
+    section_=section;prompt_section_=section==2;plain_id_=0;clear_query();
     if(section==7){clear_query();render_gifs();}
     else if(section>=3){clear_query();render_extra();}
     else if(prompt_section_){clear_query();render_prompts();}
@@ -232,9 +239,9 @@ void MainWindow::sync_tabs(){
     RadioButton tabs[]{ClipboardTab(),PinnedTab(),PromptsTab(),RecentTab(),EmojiTab(),KaomojiTab(),SymbolsTab(),GifTab()};
     for(int i=0;i<8;++i)tabs[i].IsChecked(box_value(i==section_).as<Windows::Foundation::IReference<bool>>());
     const wchar_t* hints[]{L"Search clipboard",L"Search pinned items",L"Search prompts",L"Search recent items",L"Search emoji",L"Search kaomoji",L"Search symbols",L"Search public-domain GIFs"};
-    Search().PlaceholderText(hints[section_]);
-    EmojiSource().Visibility(section_==4?Visibility::Visible:Visibility::Collapsed);
-    OnlineSearch().Visibility(section_==7?Visibility::Visible:Visibility::Collapsed);
+    Search().PlaceholderText(search_all_?L"Search all local content":hints[section_]);
+    EmojiSource().Visibility(!search_all_&&section_==4?Visibility::Visible:Visibility::Collapsed);
+    OnlineSearch().Visibility(!search_all_&&section_==7?Visibility::Visible:Visibility::Collapsed);
 }
 void MainWindow::render_extra(){
     if(loading_)return;
@@ -276,8 +283,55 @@ void MainWindow::render_extra(){
     Status().Text(hstring(std::to_wstring(visible_.size())+L" items"));
     loading_=false;selection_changed();
 }
+
+void MainWindow::set_search_all(bool enabled){
+    if(!shown_||search_all_==enabled)return;
+    search_all_=enabled;plain_id_=0;clear_media();gifs_.clear();
+    core::refresh_view();Search().Focus(FocusState::Programmatic);
+}
+void MainWindow::render_all(){
+    if(loading_)return;
+    const auto old_id=row_id();const auto old_kind=selected_kind();
+    loading_=true;sync_tabs();
+    auto list=Items().Items();list.Clear();visible_.clear();pins_.clear();kinds_.clear();
+    using repaste::RecentKind;
+    const std::wstring q=Search().Text().c_str();
+    int selected=0;
+    auto add=[&](RecentKind kind,uint64_t id,bool pinned,const std::wstring& label){
+        if(kind==old_kind&&id==old_id)selected=static_cast<int>(visible_.size());
+        visible_.push_back(id);pins_.push_back(pinned);kinds_.push_back(kind);list.Append(box_value(hstring(label)));
+    };
+    // Only canonical local sources. Never inspect the vault, recent references or online results.
+    bool prompts_available=true;
+    if(!q.empty()){
+        for(const auto& item:core::clipboard_items()){
+            const wchar_t* type=item.image()?L"Image":item.rich()?L"Formatted text":L"Text";
+            if(!repaste::matches(item.text,q)&&!repaste::matches(type,q))continue;
+            std::wstring label=L"Clipboard · ";if(item.pinned)label+=L"[Pinned] ";
+            label+=type;label+=L"  ";label+=item.text.substr(0,240);
+            if(item.text.empty())label+=std::to_wstring((item.bytes()+1023)/1024)+L" KiB";
+            add(RecentKind::clipboard,item.id,item.pinned,label);
+        }
+        prompts_available=ensure_prompts();
+        if(prompts_available)for(const auto& p:prompts_){
+            if(matches_prompt(p,q))add(RecentKind::prompt,p.id,false,L"AI Prompt · "+p.title+L"  "+p.category+L"\n"+p.text.substr(0,160));
+        }
+        for(const auto& ch:repaste::local_characters){
+            if(repaste::matches(ch.value,q)||repaste::matches(ch.name,q)||repaste::matches(ch.category,q)){
+                const wchar_t* name=ch.kind==RecentKind::emoji?L"Emoji":ch.kind==RecentKind::kaomoji?L"Kaomoji":L"Symbol";
+                add(ch.kind,ch.id,false,std::wstring(name)+L" · "+ch.value+L"  "+ch.name);
+            }
+        }
+    }
+    if(!visible_.empty())Items().SelectedIndex(selected);
+    EmptyState().Text(q.empty()?L"Type to search local content. Secrets and online media are excluded.":L"No matching local content.");
+    EmptyState().Visibility(visible_.empty()?Visibility::Visible:Visibility::Collapsed);
+    Status().Text(hstring(std::to_wstring(visible_.size())+L" results"+(prompts_available?L"":L" · Prompts unavailable")));
+    loading_=false;selection_changed();
+}
+
 void MainWindow::transfer(bool copy_only,bool plain) {
-    if(section_==7){copy_online(copy_only);return;}
+    if(!search_all_&&section_==7){copy_online(copy_only);return;}
     using repaste::RecentKind;
     const auto id=row_id();const auto kind=selected_kind();
     if(!id)return;
@@ -311,7 +365,7 @@ void MainWindow::render_gifs(){
 }
 winrt::fire_and_forget MainWindow::search_online(){
     auto lifetime=get_strong();
-    if(!shown_||section_!=7||online_busy_)co_return;
+    if(!shown_||search_all_||section_!=7||online_busy_)co_return;
     const std::wstring query=Search().Text().c_str();
     if(query.empty()||query.size()>120){Status().Text(L"Enter a search of 1–120 characters.");co_return;}
     clear_media();gifs_.clear();render_gifs();online_busy_=true;
@@ -328,7 +382,7 @@ winrt::fire_and_forget MainWindow::preview_online(){
     auto lifetime=get_strong();
     const bool gif=section_==7;
     const auto id=row_id();
-    if(!shown_||online_busy_||!id||(!gif&&(section_!=4||EmojiSource().SelectedIndex()!=1)))co_return;
+    if(!shown_||search_all_||online_busy_||!id||(!gif&&(section_!=4||EmojiSource().SelectedIndex()!=1)))co_return;
     std::wstring path;
     if(gif){if(id>gifs_.size())co_return;path=gifs_[size_t(id-1)].path;}
     else {const auto* ch=repaste::local_character(repaste::RecentKind::emoji,id);if(!ch)co_return;path=repaste::online::emoji_path(ch->value);}
@@ -367,9 +421,8 @@ void MainWindow::copy_online(bool copy_only){
 void MainWindow::initialize_preferences(){
     preferences_valid_=repaste::load_ui_preferences(preferences_);
     apply_preferences();
-    if(preferences_.replace_winv&&!core::replace_winv(true)){
-        // Retain the requested preference; report conflict and keep the fallback hotkey.
-        Status().Text(L"Win+V unavailable. Use Ctrl+Alt+V.");
+    if(!core::apply_shortcuts(shortcuts_for(preferences_))){
+        Status().Text(L"Configured shortcut unavailable. Use Ctrl+Alt+V and check Settings.");
     }
 }
 void MainWindow::apply_preferences(){
@@ -389,8 +442,14 @@ void MainWindow::apply_preferences(){
 bool MainWindow::prepare_open(int requested_section){
     const auto id=requested_section>=0&&preferences_.visible(static_cast<unsigned>(requested_section))?
         requested_section:static_cast<int>(preferences_.default_section);
-    // A Secrets default opens the vault explicitly after the panel is foreground.
-    section_=id==8?0:id;prompt_section_=section_==2;return section_==1;
+    search_all_=false;loading_=true;SearchAll().IsChecked(box_value(false).as<Windows::Foundation::IReference<bool>>());loading_=false;
+    section_=id==8?static_cast<int>(preferences_.default_section):id;prompt_section_=section_==2;return section_==1;
+}
+void MainWindow::open_secret_panel(HWND window,HWND focus,DWORD thread,DWORD pid){
+    if(!preferences_.visible(8))return;
+    core::PasteTarget destination{};
+    if(pid&&pid!=GetCurrentProcessId())destination={window,focus,thread,pid};
+    vault_.show(Root().RequestedTheme(),destination);
 }
 void MainWindow::show_secrets(){
     if(!preferences_.visible(8))return;
@@ -478,6 +537,19 @@ void MainWindow::settings_page(){
     });
     reset.Click([draft,refresh](auto const&,auto const&){repaste::UiPreferences defaults;draft->order=defaults.order;draft->hidden=0;draft->default_section=0;refresh();});
     CheckBox winv;winv.Content(box_value(L"Replace Windows clipboard shortcut (Win+V)"));winv.IsChecked(box_value(draft->replace_winv!=0).as<Windows::Foundation::IReference<bool>>());page.Children().Append(winv);
+    CheckBox replace_emoji;replace_emoji.Content(box_value(L"Replace Windows emoji shortcuts (Win+. / Win+;)"));replace_emoji.IsChecked(box_value(draft->replace_emoji!=0).as<Windows::Foundation::IReference<bool>>());page.Children().Append(replace_emoji);
+    auto shortcut=[&](const wchar_t* title,DWORD key){
+        ComboBox box;box.Header(box_value(title));box.Items().Append(box_value(L"Disabled"));
+        int selected=0;
+        for(wchar_t ch=L'A';ch<=L'Z';++ch){if(ch==L'V')continue;
+            if(key==static_cast<DWORD>(ch))selected=static_cast<int>(box.Items().Size());
+            box.Items().Append(box_value(hstring(std::wstring(L"Ctrl+Alt+")+ch)));
+        }
+        box.SelectedIndex(selected);page.Children().Append(box);return box;
+    };
+    auto prompts_key=shortcut(L"AI Prompts shortcut",draft->prompts_key);
+    auto secrets_key=shortcut(L"Secrets shortcut",draft->secrets_key);
+    CheckBox startup;startup.Content(box_value(L"Start RePaste when I sign in to Windows"));startup.IsChecked(box_value(core::startup_enabled()).as<Windows::Foundation::IReference<bool>>());page.Children().Append(startup);
     label(L"Clipboard");
     auto count=number(L"Maximum unpinned items",clip.count);count.Minimum(1);count.Maximum(repaste::max_items);
     auto storage=number(L"Storage limit (MiB)",clip.megabytes);storage.Minimum(1);storage.Maximum(repaste::max_history_bytes/(1024*1024));
@@ -490,21 +562,29 @@ void MainWindow::settings_page(){
     footer.Children().Append(status);
     Button save;save.Content(box_value(L"Save settings"));footer.Children().Append(save);Grid::SetRow(footer,2);root.Children().Append(footer);
     back.Click([this](auto const&,auto const&){open_manager();});
-    save.Click([this,draft,theme,emoji,count,storage,thumbs,excluded,winv,status,remember_default](auto const&,auto const&){
+    save.Click([this,draft,theme,emoji,count,storage,thumbs,excluded,winv,replace_emoji,prompts_key,secrets_key,startup,status,remember_default](auto const&,auto const&){
         remember_default();
         auto next=*draft;next.theme=static_cast<DWORD>(theme.SelectedIndex());next.emoji=static_cast<DWORD>(emoji.SelectedIndex());
         const auto checked=winv.IsChecked();next.replace_winv=checked&&checked.Value()?1:0;
-        if(!next.valid()||next.default_section==8){status.Text(L"Keep the default section visible and disable Win+V replacement if Clipboard is hidden.");return;}
+        const auto flag=replace_emoji.IsChecked();next.replace_emoji=flag&&flag.Value()?1:0;
+        auto key=[](int index)->DWORD{if(index<=0||index>25)return 0;DWORD ch=static_cast<DWORD>('A'+index-1);return ch>='V'?ch+1:ch;};
+        next.prompts_key=key(prompts_key.SelectedIndex());next.secrets_key=key(secrets_key.SelectedIndex());
+        if(!next.valid()){status.Text(L"Keep the default section visible, disable shortcuts for hidden tabs, and choose distinct shortcut keys.");return;}
         const double n=count.Value(),mb=storage.Value();
         if(!(n>=1&&n<=repaste::max_items&&mb>=1&&mb<=repaste::max_history_bytes/(1024*1024))||
             n!=static_cast<UINT>(n)||mb!=static_cast<UINT>(mb)){status.Text(L"Enter whole numbers within the limits.");return;}
         repaste::Settings clipboard;clipboard.count=static_cast<UINT>(n);clipboard.megabytes=static_cast<UINT>(mb);
         auto thumb=thumbs.IsChecked();clipboard.thumbnails=thumb&&thumb.Value();clipboard.exclusions=excluded.Text().c_str();
         const auto old=preferences_;
-        if(!core::replace_winv(next.replace_winv!=0)){status.Text(L"Win+V is unavailable. Settings unchanged.");return;}
-        if(!repaste::save_ui_preferences(next)){core::replace_winv(old.replace_winv!=0);status.Text(L"Could not save preferences.");return;}
+        const auto start=startup.IsChecked();const bool requested=start&&start.Value(),previous=core::startup_enabled();
+        if(!core::apply_shortcuts(shortcuts_for(next))){status.Text(L"Shortcut unavailable. Choose another key.");return;}
+        if(!repaste::save_ui_preferences(next)){core::apply_shortcuts(shortcuts_for(old));status.Text(L"Could not save preferences.");return;}
+        if(requested!=previous&&!core::set_startup(requested)){
+            repaste::save_ui_preferences(old);core::apply_shortcuts(shortcuts_for(old));status.Text(L"Could not update Windows startup.");return;
+        }
         if(!core::apply_clipboard_settings(clipboard)){
-            repaste::save_ui_preferences(old);core::replace_winv(old.replace_winv!=0);status.Text(L"Could not save clipboard settings.");return;
+            if(requested!=previous)core::set_startup(previous);
+            repaste::save_ui_preferences(old);core::apply_shortcuts(shortcuts_for(old));status.Text(L"Could not save clipboard settings.");return;
         }
         preferences_=next;preferences_valid_=true;apply_preferences();status.Text(L"Settings saved.");
     });

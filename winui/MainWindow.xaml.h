@@ -24,6 +24,7 @@ struct MainWindow : MainWindowT<MainWindow>, repaste::frontend::PanelView {
     void secure_lock() override;
     void open_settings() override;
     bool prepare_open(int requested_section) override;
+    void open_secret_panel(HWND window,HWND focus,DWORD thread,DWORD pid) override;
     void initialize_preferences();
 private:
     HWND hwnd_{};
@@ -33,6 +34,9 @@ private:
     repaste::RecentStore recent_;
     VaultView vault_;
     int section_{};
+    bool search_all_{};
+    void render_all();
+    void set_search_all(bool enabled);
     repaste::UiPreferences preferences_;
     bool preference_loading_{},settings_visible_{},preferences_valid_{true};
     Microsoft::UI::Xaml::Controls::Grid manager_root_{nullptr};

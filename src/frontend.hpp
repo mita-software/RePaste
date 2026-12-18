@@ -22,6 +22,7 @@ struct PanelView {
     virtual void secure_lock() = 0;
     virtual void open_settings() = 0;
     virtual bool prepare_open(int requested_section) = 0;
+    virtual void open_secret_panel(HWND window,HWND focus,DWORD thread,DWORD pid) = 0;
 protected:
     ~PanelView() = default;
 };

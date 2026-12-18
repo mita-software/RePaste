@@ -400,7 +400,13 @@ void place_panel(POINT anchor, LONG above_y) {
 
 void show(int requested_section=-1) {
     if (session_locked || shutting_down || settings_open) return;
-    if (ui_visible()) { hide(); return; }
+    if (ui_visible()) {
+        if(frontend_view&&requested_section==8){
+            const auto w=target,f=target_focus;const auto t=target_thread,p=target_pid;
+            hide();frontend_view->open_secret_panel(w,f,t,p);
+        }else hide();
+        return;
+    }
     target = GetForegroundWindow();
     target_focus = nullptr;
     target_pid = 0;
@@ -421,6 +427,7 @@ void show(int requested_section=-1) {
             }
         }
     }
+    if(frontend_view&&requested_section==8){frontend_view->open_secret_panel(target,target_focus,target_thread,target_pid);return;}
     place_panel(pos, above_y);
     if (frontend_view) { pinned_view=frontend_view->prepare_open(requested_section); frontend_view->clear_query(); refresh(); frontend_view->activate_panel(); return; }
     SetWindowTextW(search, L"");
