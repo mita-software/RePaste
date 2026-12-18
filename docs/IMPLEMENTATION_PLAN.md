@@ -10,7 +10,7 @@ Validate on real Windows 11 desktops (CI Windows Server is insufficient). Window
 
 Set up a pinned supported standard Windows runner image, CMake presets, a local build command and a minimal `ci.yml` for build/tests. Add exact prerequisites and commands to README once verified. No paid resources or routine Actions storage. Phase 0 gate: working prototype, measured results, OS compatibility evidence, security design and unresolved constraints reviewed by owner. Record concise architecture decisions only when validated.
 
-## Subsequent phases (proposed, not yet started)
+## Delivery phases and remaining sequence
 
 | Phase | Deliverable / exit criterion |
 |---|---|
@@ -18,10 +18,11 @@ Set up a pinned supported standard Windows runner image, CMake presets, a local 
 | 2 | Management UI, configurable navigation, recent view, prompt categories/attachments. Keyboard workflows and RTL validated. |
 | 3 | Secrets vault, Hello/PIN/Open, recovery, lock lifecycle and private transfer; verify threat model and no leakage. |
 | 4 | Emoji, GIF, kaomoji and symbols with approved online sources; offline and network failure cannot block local UI. |
-| 5 | Encrypted portable selective backup/restore, merge/replace, installer/upgrade/uninstall. Verify recovery on another user/device and corrupt archive handling. |
-| 6 | Regression, accessibility, compatibility, security and performance acceptance; free CI release workflow builds/tests/packages and publishes only approved releases. |
+| 5 | Finish remaining core functionality, including Windows integration, search, retention and encrypted portable selective backup/restore with merge/replace. Verify recovery on another user/device and corrupt archive handling. |
+| 6 | Focused end-user UI redesign and consistency across all WinUI surfaces, followed by regression, accessibility, security and performance acceptance. |
+| 7 | Installer, upgrade and uninstall; verify clean Windows 11 installation and preservation of user data. Free CI packages and publishes only approved releases. |
 
-Use focused tests for deduplication, retention, search, backup integrity/migration, auth state, clipboard privacy and target validation. Review real desktop behavior manually where automation cannot reliably measure it. No artificial test-count targets or speculative refactoring. Select installer (Inno Setup candidate, NSIS alternative) after verifying licensing, per-user installation and CI availability. Initially x64 only. Keep `ci.yml` and `release.yml` as the two principal workflows; no release workflow needed until packaging exists.
+Use focused tests for deduplication, retention, search, backup integrity/migration, auth state, clipboard privacy and target validation. Review real desktop behavior manually where automation cannot reliably measure it. No artificial test-count targets or speculative refactoring. Defer all installer work until the final phase, after UI redesign and performance validation. Select installer (Inno Setup candidate, NSIS alternative) after verifying licensing, per-user installation and CI availability. Initially x64 only. Keep `ci.yml` and `release.yml` as the two principal workflows; continue owner-approved ZIP previews during development.
 
 ## Progress / handoff
 
@@ -68,3 +69,5 @@ Use focused tests for deduplication, retention, search, backup integrity/migrati
 - Hello integration CI 50181451585 passed; actual device validation remains pending. Online media: Twemoji v15.1.0 CC BY 4.0 (credit and license link) and Wikimedia Commons Action API, restricted to public-domain/CC0 GIFs. No credentials, paid backend, background startup requests or disk cache; explicit search/preview only, fixed HTTPS hosts, redirects/cookies/auth disabled, bounded responses, dimensions/frame count and in-flight work. Windows Unicode remains default. GIF original registered GIF clipboard format plus first-frame PNG fallback; target support varies. Preview animation only while visible, respects system animation setting. Source choices session-only; GIF recent references, full emoji catalog, Windows emoji hotkeys, persistent provider settings and desktop validation pending. Provider policies and licenses should be rechecked before general release. v0.0.16-preview; no release publication.
 
 - v0.0.16 CI 50185645213 passed after ShellExecute header fix. Added WinUI Management settings and tray routing, persistent theme, emoji source, section order/visibility and ordinary default section, visible-order Ctrl+Tab/Ctrl+1–9 navigation, persistent optional Win+V, existing encrypted clipboard count/storage/exclusions and thumbnail preferences. Settings are saved explicitly; theme/source quick selectors also persist. Secrets remains an explicit separate vault entry and cannot be default in this slice. Native Win32 settings remain as baseline. Win+./Win+;, configurable global shortcuts, startup, search-all, age retention, portable backup and installer pending. v0.0.17-preview pending CI and desktop validation.
+
+- Owner moved Installer to the final phase to reach the UI redesign sooner. v0.0.17-preview CI 50189292823 passed (both builds and existing tests). Next: bundle outstanding core functionality, portable encrypted backup/restore, then one focused end-user WinUI redesign pass; validate and optimize performance, then installer/upgrade/uninstall. No interim installer work or separate cosmetic passes. Existing product/security requirements and desktop acceptance gates remain unchanged.
