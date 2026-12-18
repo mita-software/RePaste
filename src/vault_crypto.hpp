@@ -42,8 +42,8 @@ inline bool derive(std::wstring_view password,const BYTE* salt,SecretKey& key) {
         key.value.data(),static_cast<ULONG>(key.value.size()),0)>=0;
 }
 // Wire format: random 96-bit nonce, 128-bit authentication tag, ciphertext.
-inline bool aead(bool encrypt,const Key& key,const BYTE* input,size_t size,Bytes& output,std::string_view purpose) {
-    if(size>8*1024*1024||(!encrypt&&size<28))return false;
+inline bool aead(bool encrypt,const Key& key,const BYTE* input,size_t size,Bytes& output,std::string_view purpose,size_t max_size=8*1024*1024) {
+    if(max_size>80*1024*1024||size>max_size||(!encrypt&&size<28))return false;
     Algorithm alg;CipherKey handle;
     if(BCryptOpenAlgorithmProvider(&alg.h,BCRYPT_AES_ALGORITHM,nullptr,0)<0||
         BCryptSetProperty(alg.h,BCRYPT_CHAINING_MODE,reinterpret_cast<PUCHAR>(const_cast<wchar_t*>(BCRYPT_CHAIN_MODE_GCM)),
@@ -67,7 +67,7 @@ inline bool aead(bool encrypt,const Key& key,const BYTE* input,size_t size,Bytes
         BCryptEncrypt(active.h,const_cast<PUCHAR>(input),static_cast<ULONG>(size),&info,nullptr,0,result.data(),static_cast<ULONG>(result.size()),&written,0):
         BCryptDecrypt(active.h,const_cast<PUCHAR>(input),static_cast<ULONG>(size),&info,nullptr,0,result.data(),static_cast<ULONG>(result.size()),&written,0);
     if(status<0||written!=size)return false;
-    wipe(output);output.clear();
+    wipe(output);output.clear();output.reserve(written+(encrypt?28:0));
     if(encrypt){output.insert(output.end(),nonce.begin(),nonce.end());output.insert(output.end(),tag.begin(),tag.end());}
     output.insert(output.end(),result.begin(),result.begin()+written);
     return true;

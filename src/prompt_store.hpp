@@ -140,8 +140,8 @@ public:
         if(out.cbData)SecureZeroMemory(out.pbData,out.cbData);
         LocalFree(out.pbData);return decoded;
     }
-    bool save(const std::vector<Prompt>& items,const std::vector<std::wstring>& categories) {
-        if(path_.empty()||items.size()>max_count||categories.size()>max_count)return false;
+    static bool export_records(const std::vector<Prompt>& items,const std::vector<std::wstring>& categories,std::vector<BYTE>& plain) {
+        if(items.size()>max_count||categories.size()>max_count)return false;
         size_t bytes=12;
         for(const auto& path:categories){if(!valid_category(path))return false;bytes+=4+path.size()*sizeof(wchar_t);}
         if(bytes>limit)return false;
@@ -151,9 +151,15 @@ public:
             if(bytes>limit)return false;
             for(const auto& a:p.attachments){bytes+=8+a.name.size()*sizeof(wchar_t)+a.data->size();if(bytes>limit)return false;}
         }
-        std::vector<BYTE> plain;plain.reserve(bytes);put(plain,magic3);put(plain,static_cast<DWORD>(categories.size()));for(const auto& path:categories)put_text(plain,path);put(plain,static_cast<DWORD>(items.size()));
+        if(!plain.empty())SecureZeroMemory(plain.data(),plain.size());plain.clear();plain.reserve(bytes);put(plain,magic3);put(plain,static_cast<DWORD>(categories.size()));for(const auto& path:categories)put_text(plain,path);put(plain,static_cast<DWORD>(items.size()));
         for(const auto& p:items){put(plain,static_cast<DWORD>(p.id));put(plain,p.favorite?1:0);put_text(plain,p.title);put_text(plain,p.text);put_text(plain,p.category);put64(plain,p.created);put64(plain,p.updated);put(plain,static_cast<DWORD>(p.attachments.size()));
             for(const auto& a:p.attachments){put_text(plain,a.name);put(plain,static_cast<DWORD>(a.data->size()));plain.insert(plain.end(),a.data->begin(),a.data->end());}}
+        return true;
+    }
+    static bool import_records(const BYTE* data,size_t size,std::vector<Prompt>& items,std::vector<std::wstring>& categories){return decode(data,size,items,categories);}
+    bool save(const std::vector<Prompt>& items,const std::vector<std::wstring>& categories){
+        if(path_.empty())return false;
+        std::vector<BYTE> plain;if(!export_records(items,categories,plain))return false;
         DATA_BLOB in{static_cast<DWORD>(plain.size()),plain.data()},out{};
         const BOOL encrypted=CryptProtectData(&in,L"RePaste prompts",nullptr,nullptr,nullptr,CRYPTPROTECT_UI_FORBIDDEN,&out);
         SecureZeroMemory(plain.data(),plain.size());if(!encrypted)return false;

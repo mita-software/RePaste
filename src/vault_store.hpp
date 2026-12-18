@@ -175,6 +175,11 @@ public:
         vault_crypto::wipe(primary_);primary_.assign(primary.begin(),primary.end());recovery_=std::move(recovery_wrap);cipher_=std::move(cipher);
         key_.value=next_key.value;mode_=mode;timeout_=timeout;exists_=unlocked_=true;failures_=0;retry_at_=0;touch();return true;
     }
+    bool export_records(Bytes& bytes) const{
+        if(!unlocked_||expired())return false;
+        vault_crypto::wipe(bytes);bytes.clear();return encode(records_,bytes);
+    }
+    static bool import_records(const Bytes& bytes,std::vector<SecretRecord>& records){return decode(bytes,records);}
     const std::vector<SecretRecord>& records() const{return records_;}
     bool save(const std::vector<SecretRecord>& next){
         if(!unlocked_||expired())return false;

@@ -3,6 +3,7 @@
 #include <wincrypt.h>
 #include <shlobj.h>
 #include <array>
+#include <algorithm>
 #include <condition_variable>
 #include <cstdint>
 #include <cstring>
@@ -169,6 +170,8 @@ class HistoryStore {
         }
     }
 public:
+    static std::vector<BYTE> export_records(const std::vector<Item>& items){return encode(items);}
+    static bool import_records(const BYTE* data,size_t size,std::vector<Item>& items){return decode(data,size,items);}
     ~HistoryStore() { stop(); }
     bool open(std::vector<Item>& items) {
         PWSTR local{};
@@ -206,6 +209,7 @@ public:
     }
     bool start(HWND receiver, UINT message) {
         if (!ready_) return false;
+        stopping_=false;
         receiver_ = receiver;
         message_ = message;
         try { worker_ = std::thread([this] { run(); }); }
@@ -221,6 +225,15 @@ public:
             pending_.swap(data);
         }
         cv_.notify_one();
+    }
+    // Serialized on the UI owner thread. Drain older snapshots before publishing the replacement.
+    bool replace_records(const std::vector<Item>& items){
+        if(!ready_||!worker_.joinable())return false;
+        auto data=encode(items);
+        stop();
+        const bool ok=save(data);
+        if(!start(receiver_,message_))PostMessageW(receiver_,message_,FALSE,0);
+        return ok;
     }
     void stop() {
         if (!worker_.joinable()) return;
