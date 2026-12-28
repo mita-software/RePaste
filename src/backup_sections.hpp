@@ -123,4 +123,37 @@ inline std::unique_ptr<Prepared> prepare(const Archive& archive){
     if(archive.has(settings)&&!decode_settings(archive.sections[settings],next->preferences))return {};
     return next;
 }
+
+// Stage the selected clipboard sections against the destination snapshot.
+// This is a preflight operation only: no persistence, eviction or ID rewriting.
+// Preserve the relative order and IDs of records in every unselected section.
+inline std::unique_ptr<HistoryData> prepare_history_replacement(
+    const Archive& archive,const Prepared& prepared,const std::vector<Item>& current){
+    const bool replace_history=archive.has(history),replace_pinned=archive.has(pinned);
+    if(!replace_history&&!replace_pinned)return {};
+    auto next=std::make_unique<HistoryData>();
+    size_t total=0;
+    const auto append=[&](const Item& item){
+        const auto bytes=item.bytes();
+        if(!item.id||!bytes||bytes>max_record_bytes||next->items.size()>=max_items||
+            bytes>max_history_bytes-total||
+            std::any_of(next->items.begin(),next->items.end(),
+                [&](const Item& existing){return existing.id==item.id;}))return false;
+        next->items.push_back(item);total+=bytes;return true;
+    };
+    // Keep destination records outside the selected sections, then append the
+    // incoming section lists in their stored order. Fail rather than silently
+    // evict an unrelated record or overwrite a colliding identity.
+    for(const auto& item:current){
+        if(item.pinned?replace_pinned:replace_history)continue;
+        if(!append(item))return {};
+    }
+    if(replace_history)
+        for(const auto& item:prepared.history_items.items)
+            if(item.pinned||!append(item))return {};
+    if(replace_pinned)
+        for(const auto& item:prepared.pinned_items.items)
+            if(!item.pinned||!append(item))return {};
+    return next;
+}
 }
