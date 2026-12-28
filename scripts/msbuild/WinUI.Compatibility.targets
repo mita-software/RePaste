@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <!-- Experimental desktop-only fallback for Windows App SDK 1.8 / VS 18 v145.
+       Imported only by build-winui.ps1 -Mode Compatibility.
+       Keep the official Windows Store toolset and CI build unchanged. -->
+  <ItemDefinitionGroup Condition="'$(RePasteCompatibilityBuild)' == 'true'">
+    <ClCompile>
+      <PrecompiledHeaderFile>pch.h</PrecompiledHeaderFile>
+      <AdditionalIncludeDirectories>$(MSBuildProjectDirectory);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ClCompile>
+  </ItemDefinitionGroup>
+
+  <Target Name="RePasteUseProjectHeader"
+          BeforeTargets="CppWinRTAddXamlMetaDataProviderCpp"
+          Condition="'$(RePasteCompatibilityBuild)' == 'true'">
+    <!-- CppWinRT's metadata generator reads this metadata even when PCH is disabled. -->
+    <ItemGroup>
+      <ClCompile>
+        <PrecompiledHeaderFile>pch.h</PrecompiledHeaderFile>
+      </ClCompile>
+    </ItemGroup>
+  </Target>
+
+  <Target Name="RePasteRegisterXamlSources"
+          BeforeTargets="CompileXamlGeneratedFiles"
+          Condition="'$(RePasteCompatibilityBuild)' == 'true'">
+    <PropertyGroup>
+      <_RePasteIncludes>@(ClCompile->WithMetadataValue('Identity','App.xaml.cpp')->Metadata('AdditionalIncludeDirectories'))</_RePasteIncludes>
+    </PropertyGroup>
+    <ItemGroup>
+      <!-- Pass 2 reports XamlTypeInfo.g.cpp; the two Pass 1 implementations
+           are also needed. These are the generated units for the pinned SDK. -->
+      <_RePasteXamlCpp Include="$(XamlGeneratedOutputPath)XamlTypeInfo.g.cpp;$(XamlGeneratedOutputPath)XamlTypeInfo.Impl.g.cpp;$(XamlGeneratedOutputPath)XamlLibMetadataProvider.g.cpp" />
+      <ClCompile Include="@(_RePasteXamlCpp->'%(FullPath)'->Distinct())"
+                 Exclude="@(ClCompile->'%(FullPath)')">
+        <CompilerIteration>XamlGenerated</CompilerIteration>
+        <AdditionalIncludeDirectories>$(MSBuildProjectDirectory);$(GeneratedFilesDir);$(XamlGeneratedOutputPath);$(_RePasteIncludes)</AdditionalIncludeDirectories>
+        <PrecompiledHeader>NotUsing</PrecompiledHeader>
+        <LanguageStandard>stdcpp20</LanguageStandard>
+      </ClCompile>
+    </ItemGroup>
+    <Error Condition="!Exists('%(_RePasteXamlCpp.FullPath)')" Text="Expected generated XAML source is missing: %(_RePasteXamlCpp.FullPath). Check SDK compatibility." />
+  </Target>
+
+  <!-- The desktop ComputeCLOutputs target omits CompilerIteration=XamlGenerated.
+       Register the four expected objects at evaluation time, before link inputs
+       are collected. Do not add unrelated or stale objects via wildcards. -->
+  <ItemGroup Condition="'$(RePasteCompatibilityBuild)' == 'true'">
+    <Object Include="$(IntDir)XamlMetaDataProvider.obj" />
+    <Object Include="$(IntDir)XamlTypeInfo.g.obj" />
+    <Object Include="$(IntDir)XamlTypeInfo.Impl.g.obj" />
+    <Object Include="$(IntDir)XamlLibMetadataProvider.g.obj" />
+  </ItemGroup>
+</Project>

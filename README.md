@@ -22,6 +22,22 @@ Run `build/windows-x64/Release/RePaste.exe`. Open via Ctrl+Alt+V or tray, type t
 
 For desktop testing without build tools, a maintainer may run the `Phase 0 preview` workflow on `main` with explicit public-preview approval. It rebuilds and tests before publishing `RePaste.exe` and `SHA256SUMS.txt` to the `v0.0.18-preview` pre-release. Existing preview tags are not overwritten. The binary is unsigned and is not an installer or a production release. GitHub CI uses standard Windows runners without uploaded artifacts or cache.
 
+### Building the WinUI frontend locally
+
+The supported build uses Visual Studio 2022 (v143), Desktop C++ and the C++ Windows application/WinUI build tools, with a compatible Windows SDK and NuGet restore. From the repository root:
+
+    powershell -NoProfile -File scripts/build-winui.ps1
+
+An **experimental, opt-in** compatibility path is provided for the owner's VS 18 Build Tools installation with desktop v145 and Windows SDK 10.0.28000.0, without installing the Windows Store C++ toolset:
+
+    powershell -NoProfile -File scripts/build-winui.ps1 -Mode Compatibility -Clean
+
+The compatibility script detects the installed SDK (or accepts `-SdkVersion 10.0.28000.0`). It restores packages and uses isolated output under `build/winui-compat/`; the executable is `build/winui-compat/bin/RePastePreview.exe`. Omit `-Clean` for incremental development. The standard executable remains `build/winui/RePastePreview.exe`. Exit any running RePaste from its tray before rebuilding or launching.
+
+In VS Code, use **Tasks: Run Build Task** (Ctrl+Shift+B) for the standard build, or **Tasks: Run Task** and select **RePaste: build WinUI (compatibility)**. Select the matching Run and Debug configuration and press F5 (requires the Microsoft C/C++ extension for debugging). The compatibility clean task is also available. No system execution-policy changes are required; use a trusted script in accordance with your local PowerShell policy.
+
+The compatibility target uses internal XAML targets and explicit generated objects for the pinned Windows App SDK. It is not a Microsoft-supported replacement for the WinUI toolset. The previous manual workaround built and launched on the owner's machine, but this packaged clean/incremental workflow still needs local Windows verification. Do not use it for CI or release packaging. After a successful clean build, remove only the earlier experimental `RePaste.Local.targets`, `build-evaluated.xml` and `winui/stdafx.h` if they are your own untracked files; they are not inputs to this script. Revalidate the compatibility target whenever the toolset or SDK packages change.
+
 ### WinUI frontend
 
 Extract all of RePaste-WinUI.zip, exit the native RePaste from the tray, then launch RePastePreview.exe. The two executables use one shared core, history/preferences and single-instance mutex; only one may run. The WinUI panel opens with Ctrl+Alt+V, or optional Win+V via tray. It has live history, persistent pins, copy/paste, delete, search, system/light/dark theme (session only), and a selected-image preview. The native settings dialog remains available in the tray. Close hides the panel; Exit terminates the app. This integration is pending Windows desktop confirmation. Native Win32 remains available for comparison.
