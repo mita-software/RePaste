@@ -17,9 +17,24 @@ if (!(Test-Path -LiteralPath $vswhere -PathType Leaf)) { throw 'vswhere.exe not 
 
 # Keep the official VS 2022 path as the default. The desktop-only workaround
 # is intentionally opt-in and limited to the toolset tested by the owner.
-$vsRange = if ($Mode -eq 'Standard') { '[17.0,18.0)' } else { '[18.0,19.0)' }
-$install = & $vswhere -latest -products '*' -version $vsRange -requires Microsoft.Component.MSBuild Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath | Select-Object -First 1
-if ($LASTEXITCODE -ne 0 -or !$install) { throw "No matching Visual Studio C++/MSBuild installation ($vsRange). Choose the appropriate build mode." }
+if ($Mode -eq 'Compatibility') {
+    # Build Tools installations need not advertise the same component IDs
+    # as the full IDE. Check the actual desktop v145 toolset and MSBuild.
+    $instances = @(& $vswhere -all -prerelease -products '*' -property installationPath)
+    if ($LASTEXITCODE -ne 0) { throw 'vswhere failed to enumerate Visual Studio installations.' }
+    $install = $instances | Where-Object {
+        $_ -and
+        (Test-Path -LiteralPath (Join-Path $_ 'MSBuild\Current\Bin\MSBuild.exe') -PathType Leaf) -and
+        (Test-Path -LiteralPath (Join-Path $_ 'MSBuild\Microsoft\VC\v180\Platforms\x64\PlatformToolsets\v145\Toolset.props') -PathType Leaf)
+    } | Select-Object -First 1
+    if (!$install) {
+        throw "No installation with MSBuild and desktop v145 (v180) was found. Detected paths: $($instances -join '; ')"
+    }
+} else {
+    $vsRange = '[17.0,18.0)'
+    $install = & $vswhere -latest -products '*' -version $vsRange -requires Microsoft.Component.MSBuild Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath | Select-Object -First 1
+    if ($LASTEXITCODE -ne 0 -or !$install) { throw "No matching Visual Studio C++/MSBuild installation ($vsRange). Choose the appropriate build mode." }
+}
 $msbuild = Join-Path $install 'MSBuild\Current\Bin\MSBuild.exe'
 if (!(Test-Path -LiteralPath $msbuild -PathType Leaf)) { throw "MSBuild not found: $msbuild" }
 
