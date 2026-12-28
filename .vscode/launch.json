@@ -1,0 +1,27 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "RePaste WinUI (standard)",
+      "type": "cppvsdbg",
+      "request": "launch",
+      "program": "${workspaceFolder}/build/winui/RePastePreview.exe",
+      "args": [],
+      "stopAtEntry": false,
+      "cwd": "${workspaceFolder}/build/winui",
+      "console": "internalConsole",
+      "preLaunchTask": "RePaste: build WinUI (standard)"
+    },
+    {
+      "name": "RePaste WinUI (compatibility)",
+      "type": "cppvsdbg",
+      "request": "launch",
+      "program": "${workspaceFolder}/build/winui-compat/bin/RePastePreview.exe",
+      "args": [],
+      "stopAtEntry": false,
+      "cwd": "${workspaceFolder}/build/winui-compat/bin",
+      "console": "internalConsole",
+      "preLaunchTask": "RePaste: build WinUI (compatibility)"
+    }
+  ]
+}
