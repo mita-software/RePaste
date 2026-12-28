@@ -39,5 +39,53 @@ int main(){
     typed.sections[prompts].push_back(0);if(prepare(typed))return 16;
     Archive selective;
     if(!encode_history({},false,selective.sections[history])||!prepare(selective)||selective.has(pinned))return 17;
+
+    // A selected empty history clears history only; destination pins survive.
+    auto empty=prepare(selective);
+    auto replacement=prepare_history_replacement(selective,*empty,items);
+    if(!replacement||replacement->items.size()!=1||replacement->items[0].id!=p.id||
+        !replacement->items[0].pinned||items.size()!=2)return 18;
+
+    Archive history_only;
+    Item incoming=h;incoming.id=3;incoming.text=L"restored";
+    if(!encode_history({incoming},false,history_only.sections[history]))return 19;
+    auto decoded=prepare(history_only);
+    if(!decoded)return 20;
+    replacement=prepare_history_replacement(history_only,*decoded,items);
+    if(!replacement||replacement->items.size()!=2||
+        replacement->items[0].id!=p.id||replacement->items[0].text!=p.text||
+        replacement->items[1].id!=incoming.id||replacement->items[1].text!=incoming.text)return 21;
+
+    Archive pinned_only;
+    if(!encode_history({},true,pinned_only.sections[pinned]))return 22;
+    decoded=prepare(pinned_only);
+    if(!decoded)return 23;
+    replacement=prepare_history_replacement(pinned_only,*decoded,items);
+    if(!replacement||replacement->items.size()!=1||replacement->items[0].id!=h.id||
+        replacement->items[0].pinned)return 24;
+
+    // An identity collision with a retained record must not erase that record.
+    incoming.id=p.id;
+    if(!encode_history({incoming},false,history_only.sections[history]))return 25;
+    decoded=prepare(history_only);
+    if(!decoded||prepare_history_replacement(history_only,*decoded,items))return 26;
+
+    Archive full_clipboard;
+    if(!encode_history(items,false,full_clipboard.sections[history])||
+        !encode_history(items,true,full_clipboard.sections[pinned]))return 27;
+    decoded=prepare(full_clipboard);
+    if(!decoded)return 28;
+    replacement=prepare_history_replacement(full_clipboard,*decoded,{});
+    if(!replacement||replacement->items.size()!=2||replacement->items[0].id!=h.id||
+        replacement->items[1].id!=p.id)return 29;
+
+    // Combined capacity is checked against the destination before any write.
+    std::vector<Item> retained(max_items,p);
+    for(size_t i=0;i<retained.size();++i)retained[i].id=100+i;
+    incoming.id=3;
+    if(!encode_history({incoming},false,history_only.sections[history]))return 30;
+    decoded=prepare(history_only);
+    if(!decoded||prepare_history_replacement(history_only,*decoded,retained)||
+        retained.size()!=max_items)return 31;
     return 0;
 }
