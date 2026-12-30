@@ -10,10 +10,12 @@
 #include "../src/search.hpp"
 #include "../src/attachment_preview.hpp"
 #include "../src/local_characters.hpp"
+#include "../src/backup_sections.hpp"
 namespace winrt::RePastePreview::implementation {
 using namespace Microsoft::UI::Xaml;
 using namespace Microsoft::UI::Xaml::Controls;
 namespace core=repaste::frontend;
+namespace backup=repaste::backup;
 static bool held(int key) { return (GetKeyState(key)&0x8000)!=0; }
 static core::Shortcuts shortcuts_for(const repaste::UiPreferences& p){return {p.replace_winv!=0,p.replace_emoji!=0,p.prompts_key,p.secrets_key};}
 static bool matches_prompt(const repaste::Prompt& p,const std::wstring& q) {
@@ -580,6 +582,9 @@ void MainWindow::settings_page(){
     TextBlock status;status.TextWrapping(TextWrapping::Wrap);if(!preferences_valid_)status.Text(L"Preferences could not be loaded. Saving will replace them.");
     footer.Children().Append(status);
     Button save;save.Content(box_value(L"Save settings"));footer.Children().Append(save);Grid::SetRow(footer,2);root.Children().Append(footer);
+    label(L"Backup");
+    Button backup_button;backup_button.Content(box_value(L"Create backup…"));page.Children().Append(backup_button);
+    backup_button.Click([this,status](auto const&,auto const&){create_backup(status);});
     back.Click([this](auto const&,auto const&){open_manager();});
     save.Click([this,draft,theme,emoji,count,storage,thumbs,excluded,winv,replace_emoji,prompts_key,secrets_key,startup,status,remember_default](auto const&,auto const&){
         remember_default();
@@ -608,6 +613,104 @@ void MainWindow::settings_page(){
         preferences_=next;preferences_valid_=true;apply_preferences();status.Text(L"Settings saved.");
     });
     settings_root_=root;manager_.Content(root);
+}
+
+
+winrt::fire_and_forget MainWindow::create_backup(TextBlock status){
+    auto lifetime=get_strong();
+    if(backup_busy_||exiting_)co_return;
+    backup_busy_=true;
+    struct Reset { bool& busy; ~Reset(){busy=false;} } reset{backup_busy_};
+    try {
+        ContentDialog dialog;dialog.XamlRoot(manager_.Content().as<FrameworkElement>().XamlRoot());
+        dialog.Title(box_value(L"Create encrypted backup"));
+        dialog.PrimaryButtonText(L"Choose file");dialog.CloseButtonText(L"Cancel");
+        StackPanel panel;panel.Spacing(8);
+        TextBlock hint;hint.Text(L"Choose sections to include. Saved settings and saved prompts are used. Unlock Secrets first if protected. Choose a new file; existing backups are not overwritten.");
+        hint.TextWrapping(TextWrapping::Wrap);panel.Children().Append(hint);
+        constexpr const wchar_t* labels[]{L"Clipboard history",L"Pinned items",L"AI Prompts and attachments",L"Secrets",L"Settings"};
+        std::array<CheckBox,backup::count> checks;
+        for(size_t i=0;i<checks.size();++i){
+            checks[i].Content(box_value(labels[i]));
+            checks[i].IsChecked(box_value(i!=backup::secrets).as<Windows::Foundation::IReference<bool>>());
+            panel.Children().Append(checks[i]);
+        }
+        PasswordBox password_box,confirm_box;
+        password_box.Header(box_value(L"Backup password (at least 12 characters)"));
+        confirm_box.Header(box_value(L"Confirm password"));
+        for(auto const& field:{password_box,confirm_box}){
+            field.MaxLength(256);field.PasswordRevealMode(PasswordRevealMode::Hidden);panel.Children().Append(field);
+        }
+        dialog.Content(panel);
+        const auto result=co_await dialog.ShowAsync();
+        std::wstring password=password_box.Password().c_str(),confirmation=confirm_box.Password().c_str();
+        struct Wipe { std::wstring& a;std::wstring& b;~Wipe(){repaste::vault_crypto::wipe(a);repaste::vault_crypto::wipe(b);} } wipe{password,confirmation};
+        password_box.Password(L"");confirm_box.Password(L"");
+        if(result!=ContentDialogResult::Primary||exiting_)co_return;
+        if(password.size()<12||password!=confirmation){status.Text(L"Use matching backup passwords of at least 12 characters.");co_return;}
+        repaste::vault_crypto::wipe(confirmation);confirmation.clear();
+        std::array<bool,backup::count> selected{};
+        for(size_t i=0;i<selected.size();++i){auto check=checks[i].IsChecked();selected[i]=check&&check.Value();}
+        if(std::none_of(selected.begin(),selected.end(),[](bool value){return value;})){status.Text(L"Select at least one section.");co_return;}
+        HWND owner{};manager_.as<IWindowNative>()->get_WindowHandle(&owner);
+        winrt::com_ptr<IFileSaveDialog> picker;
+        if(FAILED(CoCreateInstance(CLSID_FileSaveDialog,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(picker.put())))){
+            status.Text(L"Could not open the file picker.");co_return;
+        }
+        FILEOPENDIALOGOPTIONS options{};
+        const COMDLG_FILTERSPEC filter{L"RePaste backup (*.repastebackup)",L"*.repastebackup"};
+        if(FAILED(picker->GetOptions(&options))||
+           FAILED(picker->SetOptions(options|FOS_FORCEFILESYSTEM|FOS_PATHMUSTEXIST|FOS_DONTADDTORECENT))||
+           FAILED(picker->SetFileTypes(1,&filter))||FAILED(picker->SetDefaultExtension(L"repastebackup"))||
+           FAILED(picker->SetFileName(L"RePaste.repastebackup"))){
+            status.Text(L"Could not configure the file picker.");co_return;
+        }
+        const HRESULT picked=picker->Show(owner);
+        if(picked==HRESULT_FROM_WIN32(ERROR_CANCELLED)||exiting_)co_return;
+        winrt::com_ptr<IShellItem> item;
+        PWSTR raw{};
+        if(FAILED(picked)||FAILED(picker->GetResult(item.put()))||FAILED(item->GetDisplayName(SIGDN_FILESYSPATH,&raw))){
+            status.Text(L"Could not select the backup file.");co_return;
+        }
+        struct FreePath { PWSTR value;~FreePath(){CoTaskMemFree(value);} } free_path{raw};
+        const std::filesystem::path path(raw);
+        // Snapshot on the owner thread. Only independent copies go to the worker.
+        backup::Archive archive;
+        if(selected[backup::secrets]&&!vault_.export_backup(archive.sections[backup::secrets])){
+            status.Text(L"Unlock Secrets in the vault first, then try again.");co_return;
+        }
+        backup::HistoryData clipboard;
+        if(selected[backup::history]||selected[backup::pinned])clipboard.items=core::clipboard_items();
+        std::vector<repaste::Prompt> prompts;
+        std::vector<std::wstring> categories;
+        if(selected[backup::prompts]){
+            if(!ensure_prompts()){status.Text(L"Could not read saved prompts.");co_return;}
+            prompts=prompts_;categories=categories_;
+        }
+        backup::SettingsData preferences;
+        if(selected[backup::settings]){
+            if(!preferences_valid_){status.Text(L"Save valid settings before backing them up.");co_return;}
+            preferences.clipboard=core::clipboard_settings();preferences.ui=preferences_;preferences.startup=core::startup_enabled();
+        }
+        status.Text(L"Creating encrypted backup…");
+        winrt::apartment_context ui;
+        bool ok=false;
+        co_await winrt::resume_background();
+        try {
+            backup::Bytes file;
+            ok=(!selected[backup::history]||backup::encode_history(clipboard.items,false,archive.sections[backup::history]))&&
+               (!selected[backup::pinned]||backup::encode_history(clipboard.items,true,archive.sections[backup::pinned]))&&
+               (!selected[backup::prompts]||repaste::PromptStore::export_records(prompts,categories,archive.sections[backup::prompts]))&&
+               (!selected[backup::settings]||backup::encode_settings(preferences,archive.sections[backup::settings]))&&
+               backup::seal(archive,password,file)&&backup::write_new(path,file);
+        } catch(...) {}
+        repaste::vault_crypto::wipe(password);password.clear();
+        archive.clear();
+        co_await ui;
+        if(!exiting_)status.Text(ok?L"Backup created.":L"Could not create backup. Check file access, free space and whether the file already exists.");
+    } catch(...) {
+        if(!exiting_)status.Text(L"Could not create backup.");
+    }
 }
 
 void MainWindow::open_manager(std::wstring prefill) {
