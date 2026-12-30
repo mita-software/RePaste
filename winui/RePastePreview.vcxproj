@@ -48,6 +48,7 @@
       <AdditionalOptions>/bigobj /utf-8 %(AdditionalOptions) /arch:SSE2</AdditionalOptions>
       <PreprocessorDefinitions>UNICODE;_UNICODE;NOMINMAX;WIN32_LEAN_AND_MEAN;WINVER=0x0A00;_WIN32_WINNT=0x0A00;REPASTE_WINUI;NDEBUG;%(PreprocessorDefinitions)</PreprocessorDefinitions>
     </ClCompile>
+    <ResourceCompile><AdditionalIncludeDirectories>$(MSBuildProjectDirectory)\..\src;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories></ResourceCompile>
     <Link><SubSystem>Windows</SubSystem><IgnoreSpecificDefaultLibraries>libucrt.lib;%(IgnoreSpecificDefaultLibraries)</IgnoreSpecificDefaultLibraries>
       <AdditionalOptions>/defaultlib:ucrt.lib %(AdditionalOptions)</AdditionalOptions>
       <AdditionalDependencies>user32.lib;gdi32.lib;shell32.lib;shlwapi.lib;comctl32.lib;crypt32.lib;bcrypt.lib;ncrypt.lib;ole32.lib;uuid.lib;wtsapi32.lib;windowscodecs.lib;winhttp.lib;advapi32.lib;%(AdditionalDependencies)</AdditionalDependencies>

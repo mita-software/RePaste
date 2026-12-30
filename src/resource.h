@@ -1,4 +1,5 @@
 #pragma once
+#define IDI_REPASTE 101
 #define IDD_CLIPBOARD_SETTINGS 201
 #define IDC_COUNT 1001
 #define IDC_STORAGE 1002
