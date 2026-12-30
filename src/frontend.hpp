@@ -42,6 +42,7 @@ bool set_startup(bool enabled);
 bool restore_and_exit(const backup::Archive& archive,const backup::Prepared& prepared,std::vector<BYTE> vault_file);
 bool paste(bool copy_only = false, bool plain = false);
 bool paste_text(const std::wstring& text, bool copy_only);
+bool insert_unicode(const std::wstring& text);
 bool paste_media(const std::vector<BYTE>& png,const std::vector<BYTE>& gif,bool copy_only);
 bool copy_secret(HWND source, const std::wstring& value, UINT seconds);
 struct PasteTarget { HWND window{}, focus{}; DWORD thread{}, pid{}; };
