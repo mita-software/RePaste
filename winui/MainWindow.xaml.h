@@ -72,9 +72,7 @@ private:
     bool emoji_grid_{},emoji_loading_{};
     int emoji_category_{};
     void sync_emoji_categories();
-    Microsoft::UI::Xaml::Controls::ItemsPanelTemplate normal_items_panel_{nullptr};
-    Microsoft::UI::Xaml::DataTemplate normal_item_template_{nullptr};
-    Microsoft::UI::Xaml::Style normal_item_container_{nullptr};
+    Microsoft::UI::Xaml::Controls::ListViewBase result_list();
     struct EmojiTile {
         uint64_t id{};
         Microsoft::UI::Xaml::Media::Imaging::BitmapImage bitmap{nullptr};
