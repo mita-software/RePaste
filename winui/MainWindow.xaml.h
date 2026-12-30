@@ -34,6 +34,7 @@ private:
     HWND hwnd_{};
     Microsoft::UI::Xaml::Input::Pointer drag_pointer_{nullptr};
     POINT drag_offset_{};
+    void finish_drag(bool restore_focus);
     std::vector<uint64_t> visible_;
     std::vector<bool> pins_;
     std::vector<repaste::RecentKind> kinds_;
