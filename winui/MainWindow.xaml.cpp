@@ -134,10 +134,13 @@ MainWindow::MainWindow() {
         });
     }
     PromptCategoryFilter().SelectionChanged([this](auto const&,auto const&){
-        if(!loading_&&shown_&&section_==2&&!search_all_){render_prompts();Search().Focus(FocusState::Programmatic);}
+        if(!loading_&&shown_&&section_==2&&!search_all_)render_prompts();
     });
     PromptFavorites().Click([this](auto const&,auto const&){
         if(!loading_&&shown_&&section_==2&&!search_all_){render_prompts();Search().Focus(FocusState::Programmatic);}
+    });
+    PromptCategoryFilter().DropDownClosed([this](auto const&,auto const&){
+        if(shown_&&section_==2&&!search_all_)Search().Focus(FocusState::Programmatic);
     });
     NewQuickPrompt().Click([this](auto const&,auto const&){open_manager();edit_prompt(0);refresh_manager();title_.Focus(FocusState::Programmatic);});
     ManageQuickPrompts().Click([this](auto const&,auto const&){open_manager();});
@@ -582,9 +585,9 @@ void MainWindow::update_prompt_card(size_t index,FrameworkElement const& root){
     const auto detail=root.FindName(L"PromptCardDetails").try_as<StackPanel>();
     const auto text=root.FindName(L"CardText").try_as<TextBlock>();
     if(!detail||!text)return;
-    const auto p=std::find_if(prompts_.begin(),prompts_.end(),[&](const auto& item){
-        return index<visible_.size()&&kinds_[index]==repaste::RecentKind::prompt&&item.id==visible_[index];
-    });
+    const auto p=index<visible_.size()&&index<kinds_.size()&&kinds_[index]==repaste::RecentKind::prompt
+        ?std::find_if(prompts_.begin(),prompts_.end(),[&](const auto& item){return item.id==visible_[index];})
+        :prompts_.end();
     const bool prompt=p!=prompts_.end();
     detail.Visibility(prompt?Visibility::Visible:Visibility::Collapsed);
     text.Visibility(prompt?Visibility::Collapsed:Visibility::Visible);
@@ -1745,7 +1748,7 @@ void MainWindow::refresh_attachments() {
         list.Append(tile);
     }
     attachment_expander_.Header(box_value(hstring(L"Attachments ("+std::to_wstring(draft_attachments_.size())+L")")));
-    if(!draft_attachments_.empty())attachment_expander_.IsExpanded(true);
+    attachment_expander_.IsExpanded(!draft_attachments_.empty());
     request_attachment_preview();
 }
 void MainWindow::add_attachments() {
