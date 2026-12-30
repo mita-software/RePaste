@@ -24,7 +24,7 @@
 namespace {
 constexpr UINT tray_message = WM_APP + 1, storage_message = WM_APP + 2, winv_message = WM_APP + 3, thumbnail_message = WM_APP + 4;
 constexpr int hotkey_id = 1, search_id = 2, list_id = 3, winv_id = 4;
-constexpr UINT open_id = 101, exit_id = 102, pause_id = 103, clear_id = 104, replace_id = 105, settings_id = 106;
+constexpr UINT open_id = 101, exit_id = 102, pause_id = 103, clear_id = 104, replace_id = 105, settings_id = 106, manage_prompts_id = 107;
 constexpr int clipboard_id = 5, pinned_id = 6;
 using repaste::Item;
 using repaste::max_items;
@@ -58,6 +58,7 @@ UINT taskbar_created{};
 bool registered{}, listening{}, session_registered{}, hotkey_registered{}, ime_active{};
 std::vector<size_t> visible;
 NOTIFYICONDATAW tray{};
+HICON tray_active_icon{}, tray_paused_icon{};
 constexpr int default_width = 600, default_height = 460;
 int preferred_width = default_width, preferred_height = default_height;
 HFONT panel_font{};
@@ -123,6 +124,63 @@ void toggle_winv(){
 void save_history() {
     if (persistent) store.queue(history);
 }
+// Two small static icons, created once. Alpha and AND mask are both set
+// explicitly; the shell can scale the 32px artwork for the current tray DPI.
+HICON create_tray_icon(bool inactive) {
+    constexpr int edge=32;
+    BITMAPINFO info{};info.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);
+    info.bmiHeader.biWidth=edge;info.bmiHeader.biHeight=-edge;
+    info.bmiHeader.biPlanes=1;info.bmiHeader.biBitCount=32;info.bmiHeader.biCompression=BI_RGB;
+    void* bits=nullptr;
+    HBITMAP color=CreateDIBSection(nullptr,&info,DIB_RGB_COLORS,&bits,nullptr,0);
+    if(!color||!bits){if(color)DeleteObject(color);return nullptr;}
+    auto* pixels=static_cast<DWORD*>(bits);
+    BYTE mask_bits[edge*(edge/8)]{};
+    std::memset(mask_bits,0xff,sizeof(mask_bits));
+    const DWORD outline=inactive?0xff444444u:0xff24465fu;
+    const DWORD back=inactive?0xffc4c4c4u:0xffb5d6eeu;
+    const DWORD front=inactive?0xff777777u:0xff2478b9u;
+    for(int y=0;y<edge;++y)for(int x=0;x<edge;++x){
+        const int u=x/2,v=y/2;DWORD value=0;
+        if(u>=5&&u<=14&&v>=4&&v<=14&&
+           !((u==5||u==14)&&(v==4||v==14)))
+            value=u==5||u==14||v==4||v==14?outline:back;
+        if(u>=1&&u<=11&&v>=1&&v<=11&&
+           !((u==1||u==11)&&(v==1||v==11))){
+            value=u==1||u==11||v==1||v==11?outline:front;
+            if(inactive){
+                if(v>=4&&v<=8&&(u==4||u==5||u==7||u==8))value=0xffffffffu;
+            }else if((v==6&&u>=3&&u<=9)||(u==7&&(v==4||v==8))||
+                     (u==8&&(v==5||v==7)))value=0xffffffffu;
+        }
+        pixels[y*edge+x]=value;
+        if(value)mask_bits[(edge-1-y)*(edge/8)+x/8]&=static_cast<BYTE>(~(0x80u>>(x%8)));
+    }
+    HBITMAP mask=CreateBitmap(edge,edge,1,1,mask_bits);
+    HICON result=nullptr;
+    if(mask){ICONINFO icon{};icon.fIcon=TRUE;icon.hbmColor=color;icon.hbmMask=mask;
+        result=CreateIconIndirect(&icon);DeleteObject(mask);}
+    DeleteObject(color);return result;
+}
+const wchar_t* monitoring_label(){
+    if(!listening)return L"Monitoring unavailable";
+    if(settings_unreadable)return L"Monitoring blocked by settings";
+    return paused?L"Monitoring paused":L"Monitoring active";
+}
+void set_tray_appearance(){
+    const bool inactive=!listening||settings_unreadable||paused;
+    auto& icon=inactive?tray_paused_icon:tray_active_icon;
+    if(!icon)icon=create_tray_icon(inactive);
+    tray.hIcon=icon?icon:LoadIconW(nullptr,IDI_APPLICATION);
+    lstrcpynW(tray.szTip,L"RePaste - ",ARRAYSIZE(tray.szTip));
+    lstrcatW(tray.szTip,monitoring_label());
+}
+void update_tray_appearance(){
+    if(!registered)return;
+    set_tray_appearance();
+    auto n=tray;n.uFlags=NIF_ICON|NIF_TIP;
+    Shell_NotifyIconW(NIM_MODIFY,&n);
+}
 void add_tray() {
     tray = {};
     tray.cbSize = sizeof(tray);
@@ -130,8 +188,7 @@ void add_tray() {
     tray.uID = 1;
     tray.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     tray.uCallbackMessage = tray_message;
-    tray.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
-    lstrcpynW(tray.szTip, paused ? L"RePaste - paused (Ctrl+Alt+V)" : L"RePaste - Clipboard (Ctrl+Alt+V)", ARRAYSIZE(tray.szTip));
+    set_tray_appearance();
     registered = Shell_NotifyIconW(NIM_ADD, &tray) != FALSE;
 }
 
@@ -722,6 +779,7 @@ INT_PTR CALLBACK settings_proc(HWND hwnd,UINT msg,WPARAM wp,LPARAM) {
         settings=std::move(next);
         excluded_apps=repaste::exclusion_names(settings.exclusions);
         settings_unreadable=false;
+        update_tray_appearance();
         enforce_limits();
         save_history();
         EndDialog(hwnd,IDOK);
@@ -848,28 +906,31 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             POINT p{}; GetCursorPos(&p);
             HMENU menu = CreatePopupMenu();
             if (menu) {
+                AppendMenuW(menu,MF_STRING|MF_GRAYED,0,monitoring_label());
+                AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
                 AppendMenuW(menu, MF_STRING, open_id, L"Open RePaste");
-                AppendMenuW(menu, MF_STRING, pause_id, paused ? L"Resume monitoring" : L"Pause monitoring");
-                AppendMenuW(menu, MF_STRING, clear_id, L"Clear unpinned history");
+                if(frontend_view)AppendMenuW(menu,MF_STRING,manage_prompts_id,L"Manage AI Prompts");
                 AppendMenuW(menu, MF_STRING, settings_id, frontend_view?L"Settings...":L"Clipboard settings...");
                 if(!frontend_view)AppendMenuW(menu, MF_STRING | (winv_enabled ? MF_CHECKED : MF_UNCHECKED), replace_id, L"Replace Win+V (this session)");
+                AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
+                AppendMenuW(menu, MF_STRING | (listening&&!settings_unreadable?MF_ENABLED:MF_GRAYED), pause_id, paused ? L"Resume monitoring" : L"Pause monitoring");
+                AppendMenuW(menu, MF_STRING, clear_id, L"Clear unpinned history");
+                AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
                 AppendMenuW(menu, MF_STRING, exit_id, L"Exit");
                 SetForegroundWindow(hwnd);
                 const UINT cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY, p.x, p.y, 0, hwnd, nullptr);
                 DestroyMenu(menu);
                 PostMessageW(hwnd, WM_NULL, 0, 0);
                 if (cmd == open_id) show();
-                if (cmd == pause_id) {
+                if (cmd == pause_id&&listening&&!settings_unreadable) {
                     last_sequence = GetClipboardSequenceNumber();
                     paused = !paused;
-                    if (registered) {
-                        NOTIFYICONDATAW n = tray; n.uFlags = NIF_TIP;
-                        lstrcpynW(n.szTip, paused ? L"RePaste - paused" : L"RePaste - Clipboard", ARRAYSIZE(n.szTip));
-                        Shell_NotifyIconW(NIM_MODIFY, &n);
-                    }
+                    update_tray_appearance();
                     update_status();
                 }
-                if (cmd == clear_id) clear_history(false);
+                if (cmd == clear_id&&MessageBoxW(hwnd,L"Clear all unpinned clipboard history? Pinned items will be kept.",L"RePaste",MB_YESNO|MB_ICONWARNING|MB_DEFBUTTON2)==IDYES)
+                    clear_history(false);
+                if(cmd==manage_prompts_id&&frontend_view)frontend_view->open_prompts();
                 if (cmd == settings_id) {
                     hide();
                     if(frontend_view)frontend_view->open_settings();
@@ -898,6 +959,8 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (listening) RemoveClipboardFormatListener(hwnd);
         if (session_registered) WTSUnRegisterSessionNotification(hwnd);
         if (registered) Shell_NotifyIconW(NIM_DELETE, &tray);
+        if(tray_active_icon){DestroyIcon(tray_active_icon);tray_active_icon=nullptr;}
+        if(tray_paused_icon){DestroyIcon(tray_paused_icon);tray_paused_icon=nullptr;}
         if (instance_mutex) { CloseHandle(instance_mutex); instance_mutex = nullptr; }
         if (frontend_view) frontend_view->exit_app(); else PostQuitMessage(0);
         return 0;
@@ -944,9 +1007,6 @@ static int start_core(HINSTANCE instance, repaste::frontend::PanelView* view) {
         0, 0, default_width, default_height, nullptr, nullptr, instance, nullptr);
     if (!panel) { CloseHandle(instance_mutex); instance_mutex = nullptr; return 1; }
     if (persistent) persistent = store.start(panel, storage_message);
-    add_tray();
-    if (!persistent) notify(L"Encrypted storage unavailable. Existing file preserved; session-only history.");
-    if (settings_unreadable) notify(L"Preferences unavailable. Monitoring disabled until settings are saved.");
     hotkey_registered = RegisterHotKey(panel, hotkey_id, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'V') != FALSE;
     exclude_format = RegisterClipboardFormatW(L"ExcludeClipboardContentFromMonitorProcessing");
     history_format = RegisterClipboardFormatW(L"CanIncludeInClipboardHistory");
@@ -960,6 +1020,9 @@ static int start_core(HINSTANCE instance, repaste::frontend::PanelView* view) {
     listening = exclude_format && history_format && cloud_format && private_format &&
         file_group_a && file_group_w && AddClipboardFormatListener(panel);
     paused = !listening;
+    add_tray();
+    if (!persistent) notify(L"Encrypted storage unavailable. Existing file preserved; session-only history.");
+    if (settings_unreadable) notify(L"Preferences unavailable. Monitoring disabled until settings are saved.");
     session_registered = WTSRegisterSessionNotification(panel, NOTIFY_FOR_THIS_SESSION) != FALSE;
     if (!registered || !hotkey_registered || !listening || !session_registered) {
         MessageBoxW(panel, L"Some prototype integrations are unavailable. Use the tray or close the sample window.", L"RePaste", MB_OK | MB_ICONWARNING);
@@ -977,6 +1040,7 @@ Settings clipboard_settings(){return settings;}
 bool apply_clipboard_settings(const Settings& next){
     if(shutting_down||!repaste::save_settings(next))return false;
     settings=next;excluded_apps=repaste::exclusion_names(settings.exclusions);settings_unreadable=false;
+    update_tray_appearance();
     enforce_limits();save_history();if(ui_visible())::refresh();return true;
 }
 bool replace_winv(bool enabled){
