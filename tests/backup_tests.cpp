@@ -115,6 +115,7 @@ int main(){
     if(!unprotect(files->prompt_file,restored_prompts)||
         !PromptStore::import_records(restored_prompts.data(),restored_prompts.size(),decoded_prompts,decoded_categories)||
         !decoded_prompts.empty()||!decoded_categories.empty())return 38;
+    typed.sections[prompts].pop_back(); // Undo the earlier deliberate corruption.
     auto full_candidate=prepare(typed);
     if(!full_candidate||stage_files(typed,*full_candidate,items,nullptr))return 39;
     return 0;
