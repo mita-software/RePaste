@@ -4,6 +4,27 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
     <Grid x:Name="Root" Background="{ThemeResource ApplicationPageBackgroundThemeBrush}" Padding="10" RowSpacing="8">
         <Grid.Resources>
+            <ItemsPanelTemplate x:Key="EmojiItemsPanel">
+                <ItemsWrapGrid Orientation="Horizontal" ItemWidth="56" ItemHeight="56"/>
+            </ItemsPanelTemplate>
+            <Style x:Key="EmojiItemContainer" TargetType="ListViewItem">
+                <Setter Property="Padding" Value="0"/>
+                <Setter Property="Margin" Value="2"/>
+                <Setter Property="MinWidth" Value="0"/>
+                <Setter Property="MinHeight" Value="0"/>
+                <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                <Setter Property="VerticalContentAlignment" Value="Stretch"/>
+            </Style>
+            <DataTemplate x:Key="EmojiItemTemplate">
+                <Grid Background="Transparent" Tapped="card_tapped" ContextRequested="card_context">
+                    <TextBlock x:Name="EmojiGlyph" Text="{Binding}" FontFamily="Segoe UI Emoji" FontSize="30"
+                               HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                    <Image x:Name="EmojiArtwork" Width="32" Height="32" Stretch="Uniform" Visibility="Collapsed"
+                           HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False"/>
+                    <Border x:Name="CardSelectionBorder" CornerRadius="5" BorderThickness="2"
+                            BorderBrush="{ThemeResource TextFillColorPrimaryBrush}" Visibility="Collapsed" IsHitTestVisible="False"/>
+                </Grid>
+            </DataTemplate>
             <DataTemplate x:Key="SecretCardTemplate">
                 <Grid Height="84">
                 <Border CornerRadius="6" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
