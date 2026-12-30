@@ -71,7 +71,7 @@ private:
     void reveal_active_tab();
     bool is_clipboard_selection();
     bool loading_{}, shown_{}, composing_{}, exiting_{}, pinned_{};
-    uint64_t plain_id_{}, displayed_thumbnail_{}, numbered_id_{};
+    uint64_t plain_id_{}, numbered_id_{};
     repaste::RecentKind numbered_kind_{};
     int numbered_section_{};
     bool numbered_all_{};
@@ -123,6 +123,7 @@ private:
     void panel_message(hstring const& message);
     Microsoft::UI::Xaml::Controls::Image preview_target_{nullptr};
     Microsoft::UI::Xaml::Media::ImageSource preview_source_{nullptr};
+    void update_card_thumbnail(size_t index,Microsoft::UI::Xaml::Controls::Image const& target);
     void attach_card_preview(Microsoft::UI::Xaml::Controls::Image const& target);
     void set_card_preview(Microsoft::UI::Xaml::Media::ImageSource const& source);
     void selection_changed();
