@@ -922,6 +922,7 @@ static int start_core(HINSTANCE instance, repaste::frontend::PanelView* view) {
         CloseHandle(instance_mutex);instance_mutex=nullptr;return 1;
     }
     frontend_view = view;
+    if(view){preferred_width=380;preferred_height=440;}
     if (!view) SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     taskbar_created = RegisterWindowMessageW(L"TaskbarCreated");
     WNDCLASSW wc{};
