@@ -6,8 +6,6 @@
 #include <microsoft.ui.xaml.window.h>
 #include <winrt/Microsoft.UI.Xaml.Automation.h>
 #include <shellapi.h>
-#include <dwmapi.h>
-#pragma comment(lib,"dwmapi.lib")
 #include <algorithm>
 #include <cstring>
 #include "../src/search.hpp"
@@ -26,6 +24,16 @@ static bool matches_prompt(const repaste::Prompt& p,const std::wstring& q) {
         std::any_of(p.attachments.begin(),p.attachments.end(),[&](const auto& a){return repaste::matches(a.name,q);});
 }
 
+// An explicit DPI-scaled window region keeps the popup rounded even when
+// the compositor does not round a title-bar-free resizable window.
+static void round_quick_panel(HWND hwnd){
+    RECT r{};
+    if(!GetWindowRect(hwnd,&r)||r.right<=r.left||r.bottom<=r.top)return;
+    const int diameter=MulDiv(24,static_cast<int>(GetDpiForWindow(hwnd)),96);
+    if(auto region=CreateRoundRectRgn(0,0,r.right-r.left,r.bottom-r.top,diameter,diameter)){
+        if(!SetWindowRgn(hwnd,region,TRUE))DeleteObject(region);
+    }
+}
 MainWindow::MainWindow() {
     InitializeComponent();
     Title(L"RePaste");
@@ -34,8 +42,9 @@ MainWindow::MainWindow() {
     auto presenter=AppWindow().Presenter().as<Microsoft::UI::Windowing::OverlappedPresenter>();
     presenter.SetBorderAndTitleBar(true,false);
     presenter.IsMinimizable(false);presenter.IsMaximizable(false);presenter.IsResizable(true);
-    const DWM_WINDOW_CORNER_PREFERENCE corners=DWMWCP_ROUND;
-    DwmSetWindowAttribute(hwnd_,DWMWA_WINDOW_CORNER_PREFERENCE,&corners,sizeof(corners));
+    AppWindow().Changed([this](auto const&,Microsoft::UI::Windowing::AppWindowChangedEventArgs const& e){
+        if(e.DidSizeChange())round_quick_panel(hwnd_);
+    });
     AppWindow().Closing([this](auto const&,auto const& e){
         if (!exiting_) { e.Cancel(true); core::dismiss(); }
     });
@@ -74,6 +83,8 @@ MainWindow::MainWindow() {
         if(args.InRecycleQueue())return;
         const int index=args.ItemIndex();
         if(index<0||static_cast<size_t>(index)>=kinds_.size())return;
+        if(auto outline=root.FindName(L"CardSelectionBorder").try_as<Border>())
+            outline.Visibility(index==Items().SelectedIndex()?Visibility::Visible:Visibility::Collapsed);
         if(const auto number=root.FindName(L"CardNumber").try_as<TextBlock>()){
             number.Text(index<9?hstring(std::to_wstring(index+1)):hstring{});
             number.Visibility(index<9?Visibility::Visible:Visibility::Collapsed);
@@ -151,6 +162,7 @@ void MainWindow::clear_query() {
     loading_=true;Search().Text(L"");loading_=false;
 }
 void MainWindow::activate_panel() {
+    round_quick_panel(hwnd_);
     shown_=true;Activate();SetForegroundWindow(hwnd_);
     Search().Focus(FocusState::Programmatic);
     reveal_active_tab();
@@ -271,11 +283,15 @@ void MainWindow::thumbnail_ready(){
     // Only realized containers request work. The existing worker processes one
     // image at a time and calls this method again when that image is ready.
     for(size_t i=0;i<visible_.size();++i){
-        if(kinds_[i]!=repaste::RecentKind::clipboard)continue;
-        if(auto container=Items().ContainerFromIndex(static_cast<int>(i)).try_as<ListViewItem>())
-            if(auto root=container.ContentTemplateRoot().try_as<FrameworkElement>())
-                if(auto preview=root.FindName(L"CardPreview").try_as<Image>())
-                    update_card_thumbnail(i,preview);
+        if(auto container=Items().ContainerFromIndex(static_cast<int>(i)).try_as<ListViewItem>()){
+            if(auto root=container.ContentTemplateRoot().try_as<FrameworkElement>()){
+                if(auto outline=root.FindName(L"CardSelectionBorder").try_as<Border>())
+                    outline.Visibility(static_cast<int>(i)==Items().SelectedIndex()?Visibility::Visible:Visibility::Collapsed);
+                if(kinds_[i]==repaste::RecentKind::clipboard)
+                    if(auto preview=root.FindName(L"CardPreview").try_as<Image>())
+                        update_card_thumbnail(i,preview);
+            }
+        }
     }
 }
 void MainWindow::key_down(Input::KeyRoutedEventArgs const& e) {
