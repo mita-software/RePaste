@@ -18,7 +18,7 @@ class VaultView {
     Style card_container_{nullptr};
     std::wstring pending_secret_;
     bool transferring_{};
-    bool list_page_{};
+    bool list_page_{},composing_{};
     void clear_pending(){repaste::vault_crypto::wipe(pending_secret_);pending_secret_.clear();}
     DispatcherTimer timer_{nullptr};
     StackPanel root_{nullptr};
@@ -56,6 +56,8 @@ class VaultView {
     }
     TextBox text(StackPanel const& panel,const wchar_t* caption,int max,bool multi=false){
         TextBox box;box.Header(box_value(caption));box.MaxLength(max);block_copy(box);
+        box.TextCompositionStarted([this](auto const&,auto const&){composing_=true;});
+        box.TextCompositionEnded([this](auto const&,auto const&){composing_=false;});
         if(multi){box.AcceptsReturn(true);box.TextWrapping(TextWrapping::Wrap);box.MinHeight(90);}
         panel.Children().Append(box);return box;
     }
@@ -65,7 +67,7 @@ class VaultView {
     }
     void reset_controls(){
         if(timer_)timer_.Stop();
-        loading_=true;list_page_=false;
+        loading_=true;list_page_=false;composing_=false;
         for(const auto& box:credentials_){box.PasswordRevealMode(PasswordRevealMode::Hidden);box.Password(L"");}
         credentials_.clear();
         if(search_)search_.Text(L"");
@@ -205,6 +207,14 @@ class VaultView {
         if(store_.unlocked()&&store_.mode()!=repaste::VaultMode::open)timer_.Start();
         root_.PreviewKeyDown([this](auto const&,auto const&){if(store_.unlocked()&&!store_.expired())store_.touch();});
     }
+    void update_outline(){
+        if(!list_)return;
+        for(size_t i=0;i<ids_.size();++i)
+            if(auto container=list_.ContainerFromIndex(static_cast<int>(i)).try_as<ListViewItem>())
+                if(auto root=container.ContentTemplateRoot().try_as<FrameworkElement>())
+                    if(auto border=root.FindName(L"SecretSelectionBorder").try_as<Border>())
+                        border.Visibility(static_cast<int>(i)==list_.SelectedIndex()?Visibility::Visible:Visibility::Collapsed);
+    }
     void refresh(){
         if(!list_||!ready())return;
         loading_=true;list_.Items().Clear();ids_.clear();
@@ -218,7 +228,7 @@ class VaultView {
         }
         repaste::vault_crypto::wipe(q);
         if(selected<0&&!ids_.empty())selected=0;
-        list_.SelectedIndex(selected);editing_=selected>=0?ids_[size_t(selected)]:0;loading_=false;
+        list_.SelectedIndex(selected);editing_=selected>=0?ids_[size_t(selected)]:0;loading_=false;update_outline();
     }
     void edit(uint64_t id){
         if(!ready())return;
@@ -309,7 +319,7 @@ class VaultView {
             clear_pending();editor_page();message(L"Saved");
         };
         save_button.Click([submit](auto const&,auto const&){submit();});
-        name.PreviewKeyDown([submit](auto const&,Input::KeyRoutedEventArgs const& e){if(e.Key()==Windows::System::VirtualKey::Enter){e.Handled(true);submit();}});
+        name.PreviewKeyDown([this,submit](auto const&,Input::KeyRoutedEventArgs const& e){if(!composing_&&e.Key()==Windows::System::VirtualKey::Enter){e.Handled(true);submit();}});
         cancel.Click([this](auto const&,auto const&){clear_pending();editor_page();});
         activity();name.Focus(FocusState::Programmatic);name.SelectAll();
     }
@@ -369,7 +379,17 @@ class VaultView {
         paste_button.Click([this](auto const&,auto const&){copy(1,true);});
         copy_button.Click([this](auto const&,auto const&){copy(1);});
         search_.TextChanged([this](auto const&,auto const&){if(!loading_)refresh();});
-        list_.SelectionChanged([this](auto const&,auto const&){if(loading_)return;const int i=list_.SelectedIndex();editing_=i>=0&&size_t(i)<ids_.size()?ids_[size_t(i)]:0;});
+        list_.ContainerContentChanging([this](auto const&,ContainerContentChangingEventArgs const& e){
+            if(auto root=e.ItemContainer().ContentTemplateRoot().try_as<FrameworkElement>())
+                if(auto border=root.FindName(L"SecretSelectionBorder").try_as<Border>())
+                    border.Visibility(!e.InRecycleQueue()&&e.ItemIndex()==list_.SelectedIndex()?Visibility::Visible:Visibility::Collapsed);
+        });
+        list_.SelectionChanged([this](auto const&,auto const&){
+            if(loading_)return;
+            const int i=list_.SelectedIndex();editing_=i>=0&&size_t(i)<ids_.size()?ids_[size_t(i)]:0;
+            if(store_.unlocked()&&!store_.expired())store_.touch();
+            update_outline();
+        });
         host_.Content(layout);list_page_=true;
         refresh();activity();search_.Focus(FocusState::Programmatic);
         if(ids_.empty())message(L"No secrets. Use New or Save as secret from clipboard.");
@@ -388,7 +408,7 @@ class VaultView {
 public:
     // Backup/restore asks for local authentication in Settings; the vault is
     // locked again immediately after the single authenticated operation.
-    Windows::Foundation::IAsyncOperation<bool> authorize_backup(XamlRoot const& root,HWND owner){
+    Windows::Foundation::IAsyncOperation<bool> authorize_backup(XamlRoot root,HWND owner){
         if(visible_||hello_busy_||closing_)co_return false;
         if(!opened_){opened_=true;valid_=store_.open_local();}
         if(!valid_)co_return false;
@@ -472,12 +492,12 @@ public:
         visible_=true;auth_page();
     }
     bool active()const{return visible_;}
-    bool browsing()const{return list_page_;}
+    bool browsing()const{return list_page_&&!composing_;}
     void focus_search(){if(list_page_&&search_)search_.Focus(FocusState::Programmatic);}
     bool busy()const{return hello_busy_||transferring_;}
     void remask(){if(secret_)secret_.PasswordRevealMode(PasswordRevealMode::Hidden);}
     bool handle_key(Input::KeyRoutedEventArgs const& e){
-        if(!visible_)return false;
+        if(!visible_||composing_)return false;
         using Windows::System::VirtualKey;
         const auto key=e.Key();
         if(key==VirtualKey::Escape){
