@@ -104,28 +104,24 @@ MainWindow::MainWindow() {
     SearchAll().Unchecked([this](auto const&,auto const&){if(!loading_)set_search_all(false);});
     EmojiSource().SelectionChanged([this](auto const&,auto const&){if(preference_loading_)return;const int i=EmojiSource().SelectedIndex();if(i<0||i>1)return;auto next=preferences_;next.emoji=static_cast<DWORD>(i);if(repaste::save_ui_preferences(next))preferences_=next;else{preference_loading_=true;EmojiSource().SelectedIndex(preferences_.emoji);preference_loading_=false;panel_message(L"Could not save preferences.");}if(shown_&&section_==4){clear_media();selection_changed();}});
     SettingsButton().Click([this](auto const&,auto const&){open_settings();});
-    Root().AddHandler(UIElement::PointerPressedEvent(),Input::PointerEventHandler([this](auto const&,Input::PointerRoutedEventArgs const& e){
+    Root().PointerPressed([this](auto const&,Input::PointerRoutedEventArgs const& e){
         if(!shown_||drag_pointer_||!e.GetCurrentPoint(Root()).Properties().IsLeftButtonPressed())return;
-        // The whole header, gaps between tabs and search controls, and the
-        // outer empty padding are draggable; actual controls remain interactive.
-        const auto source=e.OriginalSource().try_as<DependencyObject>();
-        if(!source)return;
-        for(auto node=source;node;node=Media::VisualTreeHelper::GetParent(node)){
-            if(node.try_as<Primitives::ButtonBase>()||node.try_as<TextBox>()||
-                node.try_as<ComboBox>()||node.try_as<Primitives::ScrollBar>()||
-                node.try_as<ListViewItem>()||node==Items().as<DependencyObject>())return;
+        // Only the title bar, including its surrounding padding and gaps.
+        // Tabs, search and content below the title bar never initiate dragging.
+        const auto point=e.GetCurrentPoint(Root()).Position();
+        const auto bottom=DragArea().TransformToVisual(Root()).TransformPoint(
+            Windows::Foundation::Point{0,static_cast<float>(DragArea().ActualHeight())});
+        if(point.Y<0||point.Y>=bottom.Y)return;
+        for(auto node=e.OriginalSource().try_as<DependencyObject>();node;node=Media::VisualTreeHelper::GetParent(node)){
+            if(node.try_as<Primitives::ButtonBase>())return;
             if(node==Root().as<DependencyObject>())break;
         }
-        const auto point=e.GetCurrentPoint(Root()).Position();
-        const auto search_bottom=Search().TransformToVisual(Root()).TransformPoint(
-            Windows::Foundation::Point{0,static_cast<float>(Search().ActualHeight())});
-        if(point.Y>search_bottom.Y&&source!=Root().as<DependencyObject>())return;
         POINT cursor{};RECT window{};
         if(!GetCursorPos(&cursor)||!GetWindowRect(hwnd_,&window)||!Root().CapturePointer(e.Pointer()))return;
         drag_offset_={cursor.x-window.left,cursor.y-window.top};
         drag_pointer_=e.Pointer();
         e.Handled(true);
-    }),true);
+    });
     Root().PointerMoved([this](auto const&,Input::PointerRoutedEventArgs const& e){
         if(!drag_pointer_||e.Pointer().PointerId()!=drag_pointer_.PointerId())return;
         if(!e.GetCurrentPoint(Root()).Properties().IsLeftButtonPressed()){
