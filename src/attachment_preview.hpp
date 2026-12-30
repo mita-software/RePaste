@@ -4,7 +4,7 @@
 
 namespace repaste {
 // Only decode bounded raster image previews, from memory. No shell launch or plaintext staging.
-inline Thumbnail preview_attachment(const Attachment& a) {
+inline Thumbnail preview_attachment(const Attachment& a,UINT edge=480) {
     Thumbnail out;
     if(!a.data||a.data->empty()||a.data->size()>attachment_limit)return out;
     using Microsoft::WRL::ComPtr;
@@ -24,7 +24,7 @@ inline Thumbnail preview_attachment(const Attachment& a) {
        format!=GUID_ContainerFormatGif&&format!=GUID_ContainerFormatTiff)return out;
     if(FAILED(decoder->GetFrame(0,frame.GetAddressOf()))||FAILED(frame->GetSize(&w,&h))||
        !w||!h||w>8192||h>8192||uint64_t(w)*h>32000000)return out;
-    constexpr UINT edge=480;
+    if(!edge||edge>480)return {};
     if(w>=h){out.width=std::min(w,edge);out.height=std::max(1u,static_cast<UINT>(uint64_t(h)*out.width/w));}
     else {out.height=std::min(h,edge);out.width=std::max(1u,static_cast<UINT>(uint64_t(w)*out.height/h));}
     if(FAILED(factory->CreateBitmapScaler(scaler.GetAddressOf()))||
