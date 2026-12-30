@@ -32,6 +32,8 @@ struct MainWindow : MainWindowT<MainWindow>, repaste::frontend::PanelView {
     void card_context(Windows::Foundation::IInspectable const& sender,Microsoft::UI::Xaml::Input::ContextRequestedEventArgs const& e);
 private:
     HWND hwnd_{};
+    Microsoft::UI::Xaml::Input::Pointer drag_pointer_{nullptr};
+    POINT drag_offset_{};
     std::vector<uint64_t> visible_;
     std::vector<bool> pins_;
     std::vector<repaste::RecentKind> kinds_;
