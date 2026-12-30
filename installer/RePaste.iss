@@ -127,8 +127,8 @@ begin
     RemoveData := False;
     if not UninstallSilent then
       RemoveData := MsgBox(
-        'Also delete local RePaste history, AI prompts, attachments, secrets and settings?' +
-        #13#10#13#10 + 'Choose No to preserve your data. External backups will not be deleted.',
+        'Also delete local RePaste history, AI prompts, attachments, secrets and settings?' + #13#10#13#10 +
+        'Choose No to preserve your data. External backups will not be deleted.',
         mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES;
   end;
   if CurUninstallStep = usPostUninstall then
