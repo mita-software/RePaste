@@ -465,8 +465,13 @@ void MainWindow::key_down(Input::KeyRoutedEventArgs const& e) {
         if(shift&&!ctrl){plain_id_=row_id();plain_kind_=selected_kind();}else transfer(ctrl);
     } else if(!in_combo&&!ctrl&&!alt&&!shift&&!visible_.empty()&&
         (key==VirtualKey::Up||key==VirtualKey::Down||
-         (emoji_grid_&&!in_search&&(key==VirtualKey::Left||key==VirtualKey::Right)))) {
-        const int columns=emoji_grid_?std::max(1,static_cast<int>((Items().ActualWidth()-16)/56)):1;
+         (emoji_grid_&&(!in_search||Search().Text().empty())&&(key==VirtualKey::Left||key==VirtualKey::Right)))) {
+        int columns=1;
+        if(emoji_grid_){
+            if(auto panel=Items().ItemsPanelRoot().try_as<ItemsWrapGrid>())
+                columns=std::max(1,static_cast<int>(panel.ActualWidth()/56));
+            else columns=std::max(1,static_cast<int>((Items().ActualWidth()-16)/56));
+        }
         const int delta=key==VirtualKey::Up?-columns:key==VirtualKey::Down?columns:key==VirtualKey::Left?-1:1;
         const int next=std::clamp(Items().SelectedIndex()+delta,0,static_cast<int>(visible_.size())-1);
         Items().SelectedIndex(next);Items().ScrollIntoView(Items().SelectedItem());
