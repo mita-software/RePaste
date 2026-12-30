@@ -46,6 +46,8 @@ private:
     void numbered_section(unsigned index);
     void show_secrets();
     void settings_page();
+    bool backup_busy_{};
+    winrt::fire_and_forget create_backup(Microsoft::UI::Xaml::Controls::TextBlock status);
     std::vector<repaste::online::Gif> gifs_;
     repaste::online::Media media_;
     Microsoft::UI::Xaml::Media::Imaging::BitmapImage media_bitmap_{nullptr};
