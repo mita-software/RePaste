@@ -42,7 +42,9 @@ class VaultView {
     static TextBlock label(StackPanel const& parent,const wchar_t* text){
         TextBlock t;t.Text(text);t.TextWrapping(TextWrapping::Wrap);parent.Children().Append(t);return t;
     }
-    void message(const wchar_t* text){if(status_)status_.Text(text);}
+    void message(const wchar_t* text){
+        if(status_){status_.Text(text);status_.Visibility(*text?Visibility::Visible:Visibility::Collapsed);}
+    }
     bool ready(){
         if(!visible_||hello_busy_||!store_.unlocked())return false;
         if(store_.expired()){lock();return false;}
@@ -81,7 +83,11 @@ class VaultView {
         reset_controls();
         root_=StackPanel();root_.Spacing(8);root_.Padding(Thickness{4,0,4,4});root_.RequestedTheme(theme_);
         if(*heading){TextBlock head=label(root_,heading);head.FontSize(16);head.FontWeight(Windows::UI::Text::FontWeights::SemiBold());}
-        ScrollViewer scroll;scroll.Content(root_);host_.Content(scroll);
+        ScrollViewer scroll;
+        scroll.HorizontalScrollMode(ScrollMode::Disabled);scroll.HorizontalScrollBarVisibility(ScrollBarVisibility::Disabled);
+        scroll.VerticalScrollMode(ScrollMode::Enabled);scroll.VerticalScrollBarVisibility(ScrollBarVisibility::Auto);
+        scroll.HorizontalContentAlignment(HorizontalAlignment::Stretch);
+        scroll.Content(root_);host_.Content(scroll);
     }
     void auth_page(bool setup=false,bool recovery=false){
         page(L"Unlock Secrets");
@@ -325,20 +331,40 @@ class VaultView {
     }
     void edit_page(uint64_t id){
         if(!ready())return;
-        page(id?L"Edit secret":L"New secret");
+        page(L"");
+        // Only the fields scroll; title and actions stay available at any scroll position.
+        auto scroll=host_.Content().as<ScrollViewer>();
+        host_.Content(nullptr);
+        Grid layout;layout.RowSpacing(8);
+        RowDefinition top;top.Height(GridLength{1,GridUnitType::Auto});layout.RowDefinitions().Append(top);
+        RowDefinition middle;middle.Height(GridLength{1,GridUnitType::Star});layout.RowDefinitions().Append(middle);
+        RowDefinition bottom;bottom.Height(GridLength{1,GridUnitType::Auto});layout.RowDefinitions().Append(bottom);
+        TextBlock heading;heading.Text(id?L"Edit secret":L"New secret");heading.FontSize(16);
+        heading.FontWeight(Windows::UI::Text::FontWeights::SemiBold());heading.Margin(Thickness{4,0,4,0});
+        layout.Children().Append(heading);
+        Grid::SetRow(scroll,1);layout.Children().Append(scroll);
         title_=text(root_,L"Name",200);secret_=password(root_,L"Secret");secret_.MaxLength(16384);
         auto reveal=CheckBox();reveal.Content(box_value(L"Reveal secret"));root_.Children().Append(reveal);
-        Expander details;details.Header(box_value(L"More fields"));StackPanel fields;fields.Spacing(8);
+        Expander details;details.Header(box_value(L"More fields"));
+        details.HorizontalAlignment(HorizontalAlignment::Stretch);
+        details.HorizontalContentAlignment(HorizontalAlignment::Stretch);
+        details.IsExpanded(false);
+        StackPanel fields;fields.Spacing(8);fields.HorizontalAlignment(HorizontalAlignment::Stretch);
         category_=text(fields,L"Category",256);username_=text(fields,L"Username",1024);
         url_=text(fields,L"URL",2048);notes_=text(fields,L"Notes",16384,true);details.Content(fields);root_.Children().Append(details);
-        StackPanel actions;actions.Orientation(Orientation::Horizontal);actions.Spacing(8);root_.Children().Append(actions);
-        auto save_button=button(actions,L"Save"),cancel=button(actions,L"Cancel");status_=label(root_,L"");
+        StackPanel footer;footer.Spacing(4);footer.Padding(Thickness{4,0,4,0});
+        Grid::SetRow(footer,2);layout.Children().Append(footer);
+        status_=label(footer,L"");status_.FontSize(12);status_.Visibility(Visibility::Collapsed);
+        StackPanel actions;actions.Orientation(Orientation::Horizontal);actions.Spacing(8);
+        actions.HorizontalAlignment(HorizontalAlignment::Right);footer.Children().Append(actions);
+        auto cancel=button(actions,L"Cancel"),save_button=button(actions,L"Save");
         save_button.Click([this](auto const&,auto const&){save();});
         cancel.Click([this](auto const&,auto const&){editor_page();});
         reveal.Checked([this](auto const&,auto const&){if(ready()&&secret_)secret_.PasswordRevealMode(PasswordRevealMode::Visible);});
         reveal.Unchecked([this](auto const&,auto const&){if(secret_)secret_.PasswordRevealMode(PasswordRevealMode::Hidden);});
         for(auto const& box:{title_,category_,username_,url_,notes_})box.TextChanged([this](auto const&,auto const&){if(!loading_&&!store_.expired())store_.touch();});
         secret_.PasswordChanged([this](auto const&,auto const&){if(!loading_&&!store_.expired())store_.touch();});
+        host_.Content(layout);
         edit(id);activity();title_.Focus(FocusState::Programmatic);
     }
     void editor_page(){
