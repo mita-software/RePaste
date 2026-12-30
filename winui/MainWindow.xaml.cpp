@@ -585,6 +585,8 @@ void MainWindow::settings_page(){
     label(L"Backup");
     Button backup_button;backup_button.Content(box_value(L"Create backup…"));page.Children().Append(backup_button);
     backup_button.Click([this,status](auto const&,auto const&){create_backup(status);});
+    Button restore_button;restore_button.Content(box_value(L"Restore backup…"));page.Children().Append(restore_button);
+    restore_button.Click([this,status](auto const&,auto const&){restore_backup(status);});
     back.Click([this](auto const&,auto const&){open_manager();});
     save.Click([this,draft,theme,emoji,count,storage,thumbs,excluded,winv,replace_emoji,prompts_key,secrets_key,startup,status,remember_default](auto const&,auto const&){
         remember_default();
@@ -710,6 +712,79 @@ winrt::fire_and_forget MainWindow::create_backup(TextBlock status){
         if(!exiting_)status.Text(ok?L"Backup created.":L"Could not create backup. Check file access, free space and whether the file already exists.");
     } catch(...) {
         if(!exiting_)status.Text(L"Could not create backup.");
+    }
+}
+
+
+winrt::fire_and_forget MainWindow::restore_backup(TextBlock status){
+    auto lifetime=get_strong();
+    if(backup_busy_||exiting_)co_return;
+    backup_busy_=true;
+    struct Reset { bool& busy;~Reset(){busy=false;} } reset{backup_busy_};
+    try {
+        HWND owner{};manager_.as<IWindowNative>()->get_WindowHandle(&owner);
+        winrt::com_ptr<IFileOpenDialog> picker;
+        if(FAILED(CoCreateInstance(CLSID_FileOpenDialog,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(picker.put())))){
+            status.Text(L"Could not open the file picker.");co_return;
+        }
+        FILEOPENDIALOGOPTIONS options{};
+        const COMDLG_FILTERSPEC filter{L"RePaste backup (*.repastebackup)",L"*.repastebackup"};
+        if(FAILED(picker->GetOptions(&options))||
+            FAILED(picker->SetOptions(options|FOS_FORCEFILESYSTEM|FOS_FILEMUSTEXIST|FOS_DONTADDTORECENT))||
+            FAILED(picker->SetFileTypes(1,&filter))){
+            status.Text(L"Could not configure the file picker.");co_return;
+        }
+        const HRESULT picked=picker->Show(owner);
+        if(picked==HRESULT_FROM_WIN32(ERROR_CANCELLED)||exiting_)co_return;
+        winrt::com_ptr<IShellItem> item;PWSTR raw{};
+        if(FAILED(picked)||FAILED(picker->GetResult(item.put()))||FAILED(item->GetDisplayName(SIGDN_FILESYSPATH,&raw))){
+            status.Text(L"Could not select the backup file.");co_return;
+        }
+        struct FreePath { PWSTR value;~FreePath(){CoTaskMemFree(value);} } free_path{raw};
+        const std::filesystem::path path(raw);
+        ContentDialog password_dialog;password_dialog.XamlRoot(manager_.Content().as<FrameworkElement>().XamlRoot());
+        password_dialog.Title(box_value(L"Open backup"));password_dialog.PrimaryButtonText(L"Open");
+        password_dialog.CloseButtonText(L"Cancel");
+        PasswordBox field;field.Header(box_value(L"Backup password"));field.MaxLength(256);
+        field.PasswordRevealMode(PasswordRevealMode::Hidden);password_dialog.Content(field);
+        const auto opened=co_await password_dialog.ShowAsync();
+        std::wstring password=field.Password().c_str();field.Password(L"");
+        struct Wipe { std::wstring& value;~Wipe(){repaste::vault_crypto::wipe(value);} } wipe{password};
+        if(opened!=ContentDialogResult::Primary||exiting_)co_return;
+        if(password.size()<12){status.Text(L"Enter the backup password.");co_return;}
+        status.Text(L"Checking backup…");
+        backup::Archive archive;
+        std::unique_ptr<backup::Prepared> prepared;
+        winrt::apartment_context ui;
+        co_await winrt::resume_background();
+        try {
+            backup::Bytes file;
+            if(backup::read_file(path,file)&&backup::unseal(file,password,archive))prepared=backup::prepare(archive);
+        } catch(...) {}
+        repaste::vault_crypto::wipe(password);password.clear();
+        co_await ui;
+        if(exiting_||!settings_visible_)co_return;
+        if(!prepared){status.Text(L"Could not read backup. Check the password, file and backup version.");co_return;}
+        ContentDialog confirm;confirm.XamlRoot(manager_.Content().as<FrameworkElement>().XamlRoot());
+        confirm.Title(box_value(L"Restore backup?"));
+        confirm.PrimaryButtonText(L"Restore and close");confirm.CloseButtonText(L"Cancel");
+        std::wstring summary=L"The following sections will replace their existing data:\n";
+        constexpr const wchar_t* labels[]{L"Clipboard history",L"Pinned items",L"AI Prompts and attachments",L"Secrets",L"Settings"};
+        for(size_t i=0;i<backup::count;++i)if(archive.has(static_cast<backup::Section>(i))){
+            summary+=L"• ";summary+=labels[i];summary+=L"\n";
+        }
+        summary+=L"\nOther sections are kept. RePaste will close; open it again after restore.";
+        if(archive.has(backup::secrets))summary+=L"\nA protected source vault requires the same protection configured and unlocked on this computer.";
+        TextBlock note;note.Text(hstring(summary));note.TextWrapping(TextWrapping::Wrap);confirm.Content(note);
+        if(co_await confirm.ShowAsync()!=ContentDialogResult::Primary||exiting_||!settings_visible_)co_return;
+        backup::Bytes vault_file;
+        if(archive.has(backup::secrets)&&!vault_.stage_restore_backup(*prepared,vault_file)){
+            status.Text(L"Configure the required local vault protection and unlock Secrets before restoring.");co_return;
+        }
+        if(!core::restore_and_exit(archive,*prepared,std::move(vault_file)))
+            status.Text(L"Restore cannot preserve all existing and restored data within the clipboard limits. No data was changed.");
+    } catch(...) {
+        if(!exiting_)status.Text(L"Could not restore backup.");
     }
 }
 
