@@ -64,6 +64,7 @@ private:
     repaste::RecentKind plain_kind_{};
     void render_extra();
     void sync_tabs();
+    void reveal_active_tab();
     bool is_clipboard_selection();
     bool loading_{}, shown_{}, composing_{}, exiting_{}, pinned_{};
     uint64_t plain_id_{}, displayed_thumbnail_{}, numbered_id_{};
