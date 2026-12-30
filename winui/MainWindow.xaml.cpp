@@ -144,7 +144,7 @@ MainWindow::MainWindow() {
     Root().PointerCaptureLost([this](auto const&,Input::PointerRoutedEventArgs const& e){
         if(drag_pointer_&&e.Pointer().PointerId()==drag_pointer_.PointerId()){
             drag_pointer_=nullptr;
-            if(shown_&&GetForegroundWindow()==hwnd_)Search().Focus(FocusState::Programmatic);
+            if(shown_&&section_!=8&&GetForegroundWindow()==hwnd_)Search().Focus(FocusState::Programmatic);
         }
     });
     ClosePanelButton().Click([this](auto const&,auto const&){core::dismiss();});
@@ -185,6 +185,8 @@ MainWindow::MainWindow() {
     Root().PreviewKeyUp([this](auto const&,auto const& e){key_up(e);});
     Activated([this](auto const&,auto const& e){
         if (shown_ && e.WindowActivationState()==WindowActivationState::Deactivated) {
+            vault_.remask();
+            if(vault_.busy())return;
             // A XAML flyout can own a separate HWND in this process.
             DWORD pid{}; GetWindowThreadProcessId(GetForegroundWindow(),&pid);
             if (pid!=GetCurrentProcessId()) core::dismiss();
@@ -199,7 +201,7 @@ uint64_t MainWindow::row_id() {
     return i>=0 && size_t(i)<visible_.size()?visible_[size_t(i)]:0;
 }
 void MainWindow::render(const std::vector<repaste::Item>& history,bool pinned,uint64_t preferred) {
-    if (loading_) return;
+    if (loading_||section_==8) return;
     if(search_all_){render_all();return;}
     if(section_==7){render_gifs();return;}
     if(section_>=3){render_extra();return;}
@@ -242,6 +244,7 @@ void MainWindow::clear_query() {
 void MainWindow::activate_panel() {
     round_quick_panel(hwnd_);
     shown_=true;Activate();SetForegroundWindow(hwnd_);
+    if(section_==8){show_secrets();return;}
     Search().Focus(FocusState::Programmatic);
     reveal_active_tab();
     thumbnail_ready();
@@ -250,7 +253,7 @@ void MainWindow::finish_drag(bool restore_focus){
     if(!drag_pointer_)return;
     auto pointer=drag_pointer_;drag_pointer_=nullptr;
     Root().ReleasePointerCapture(pointer);
-    if(restore_focus&&shown_&&GetForegroundWindow()==hwnd_)Search().Focus(FocusState::Programmatic);
+    if(restore_focus&&shown_&&section_!=8&&GetForegroundWindow()==hwnd_)Search().Focus(FocusState::Programmatic);
 }
 void MainWindow::hide_panel() {
     if(!shown_)return;
@@ -259,6 +262,8 @@ void MainWindow::hide_panel() {
     core::remember_size();
     panel_message(L"");
     shown_=false;plain_id_=0;numbered_id_=0;composing_=false;clear_media();gifs_.clear();search_all_=false;
+    if(vault_.active())vault_.hide(false);
+    SecretsHost().Visibility(Visibility::Collapsed);SearchRow().Visibility(Visibility::Visible);ResultsRow().Visibility(Visibility::Visible);
     loading_=true;SearchAll().IsChecked(box_value(false).as<Windows::Foundation::IReference<bool>>());loading_=false;
     AppWindow().Hide();
     loading_=true;++results_epoch_;Items().Items().Clear();visible_.clear();pins_.clear();kinds_.clear();Search().Text(L"");loading_=false;
@@ -313,6 +318,15 @@ void MainWindow::show_card_menu(int index,FrameworkElement const& anchor){
     if(is_clipboard_selection()){
         add(L"Paste as plain text",[this]{transfer(false,true);});
         add(L"Save as prompt",[this]{auto text=core::selected_clipboard_text(selection());if(!text.empty())open_manager(std::move(text));});
+        if(preferences_.visible(8)){
+            auto text=core::selected_clipboard_text(selection());
+            const bool eligible=!text.empty()&&text.size()<=16384&&text.find(L'\0')==std::wstring::npos;
+            repaste::vault_crypto::wipe(text);
+            if(eligible)add(L"Save as secret",[this]{
+                auto value=core::selected_clipboard_text(selection());
+                if(!value.empty())show_secrets(std::move(value));
+            });
+        }
         add(L"Delete",[]{core::remove();});
     }
     const bool gif=!search_all_&&section_==7,twemoji=!search_all_&&section_==4&&EmojiSource().SelectedIndex()==1;
@@ -384,6 +398,12 @@ void MainWindow::key_down(Input::KeyRoutedEventArgs const& e) {
     if(!shown_||composing_)return;
     const auto key=e.Key();
     const bool ctrl=held(VK_CONTROL),shift=held(VK_SHIFT),alt=held(VK_MENU);
+    if(section_==8){
+        if(!vault_.busy()&&ctrl&&!alt&&key==VirtualKey::Tab){navigate_section(shift?-1:1);e.Handled(true);return;}
+        if(!vault_.busy()&&ctrl&&!shift&&!alt&&(key==VirtualKey::Left||key==VirtualKey::Right)){navigate_section(key==VirtualKey::Left?-1:1);e.Handled(true);return;}
+        if(vault_.handle_key(e))e.Handled(true);
+        return;
+    }
     const auto focused=Input::FocusManager::GetFocusedElement(Root().XamlRoot());
     bool in_search=false,in_combo=false;
     for(auto node=focused.try_as<DependencyObject>();node;node=Media::VisualTreeHelper::GetParent(node)){
@@ -450,7 +470,11 @@ bool MainWindow::ensure_prompts() {
 void MainWindow::select_section(int section) {
     numbered_id_=0;
     if(section<0||section>8||!preferences_.visible(static_cast<unsigned>(section)))return;
+    if(vault_.busy())return;
     if(section==8){show_secrets();return;}
+    if(vault_.active())vault_.hide(false);
+    SecretsHost().Visibility(Visibility::Collapsed);SearchRow().Visibility(Visibility::Visible);ResultsRow().Visibility(Visibility::Visible);
+    panel_message(L"");
     clear_media();gifs_.clear();search_all_=false;
     loading_=true;SearchAll().IsChecked(box_value(false).as<Windows::Foundation::IReference<bool>>());loading_=false;
     section_=section;prompt_section_=section==2;plain_id_=0;clear_query();
@@ -484,18 +508,18 @@ void MainWindow::render_prompts(uint64_t preferred) {
     loading_=false;selection_changed();
 }
 void MainWindow::reveal_active_tab(){
-    Button tabs[]{ClipboardTab(),PinnedTab(),PromptsTab(),RecentTab(),EmojiTab(),KaomojiTab(),SymbolsTab(),GifTab()};
-    if(section_>=0&&section_<8&&preferences_.visible(static_cast<unsigned>(section_)))
+    Button tabs[]{ClipboardTab(),PinnedTab(),PromptsTab(),RecentTab(),EmojiTab(),KaomojiTab(),SymbolsTab(),GifTab(),SecretsButton()};
+    if(section_>=0&&section_<9&&preferences_.visible(static_cast<unsigned>(section_)))
         tabs[section_].StartBringIntoView();
 }
 void MainWindow::sync_tabs(){
-    Button tabs[]{ClipboardTab(),PinnedTab(),PromptsTab(),RecentTab(),EmojiTab(),KaomojiTab(),SymbolsTab(),GifTab()};
-    Border indicators[]{ClipboardIndicator(),PinnedIndicator(),PromptsIndicator(),RecentIndicator(),EmojiIndicator(),KaomojiIndicator(),SymbolsIndicator(),GifIndicator()};
-    for(int i=0;i<8;++i){
+    Button tabs[]{ClipboardTab(),PinnedTab(),PromptsTab(),RecentTab(),EmojiTab(),KaomojiTab(),SymbolsTab(),GifTab(),SecretsButton()};
+    Border indicators[]{ClipboardIndicator(),PinnedIndicator(),PromptsIndicator(),RecentIndicator(),EmojiIndicator(),KaomojiIndicator(),SymbolsIndicator(),GifIndicator(),SecretsIndicator()};
+    for(int i=0;i<9;++i){
         Automation::AutomationProperties::SetItemStatus(tabs[i],i==section_?L"Selected":L"");
         indicators[i].Visibility(i==section_?Visibility::Visible:Visibility::Collapsed);
     }
-    const wchar_t* hints[]{L"Search clipboard",L"Search pinned items",L"Search prompts",L"Search recent items",L"Search emoji",L"Search kaomoji",L"Search symbols",L"Search public-domain GIFs"};
+    const wchar_t* hints[]{L"Search clipboard",L"Search pinned items",L"Search prompts",L"Search recent items",L"Search emoji",L"Search kaomoji",L"Search symbols",L"Search public-domain GIFs",L"Search secrets"};
     Search().PlaceholderText(search_all_?L"Search all local content":hints[section_]);
     Automation::AutomationProperties::SetName(Search(),Search().PlaceholderText());
     EmojiSource().Visibility(!search_all_&&section_==4?Visibility::Visible:Visibility::Collapsed);
@@ -702,18 +726,32 @@ bool MainWindow::prepare_open(int requested_section){
     const auto id=requested_section>=0&&preferences_.visible(static_cast<unsigned>(requested_section))?
         requested_section:static_cast<int>(preferences_.default_section);
     search_all_=false;loading_=true;SearchAll().IsChecked(box_value(false).as<Windows::Foundation::IReference<bool>>());loading_=false;
-    section_=id==8?static_cast<int>(preferences_.default_section):id;prompt_section_=section_==2;return section_==1;
+    section_=id;prompt_section_=section_==2;return section_==1;
 }
-void MainWindow::open_secret_panel(HWND window,HWND focus,DWORD thread,DWORD pid){
-    if(!preferences_.visible(8))return;
-    core::PasteTarget destination{};
-    if(pid&&pid!=GetCurrentProcessId())destination={window,focus,thread,pid};
-    vault_.show(Root().RequestedTheme(),destination);
+void MainWindow::open_secret_panel(HWND,HWND,DWORD,DWORD){
+    if(!preferences_.visible(8)||vault_.busy())return;
+    if(section_==8&&vault_.active()){core::dismiss();return;}
+    show_secrets();
 }
-void MainWindow::show_secrets(){
-    if(!preferences_.visible(8))return;
+void MainWindow::show_secrets(std::wstring pending){
+    struct Wipe{std::wstring& value;~Wipe(){repaste::vault_crypto::wipe(value);}} wipe{pending};
+    if(!preferences_.visible(8)||vault_.busy())return;
+    if(vault_.active()&&pending.empty())return;
+    if(pending.size()>16384||pending.find(L'\0')!=std::wstring::npos)return;
     const auto destination=core::secret_target();
-    core::dismiss();vault_.show(Root().RequestedTheme(),destination);
+    if(card_menu_)card_menu_.Hide();
+    clear_media();gifs_.clear();search_all_=false;section_=8;prompt_section_=false;plain_id_=numbered_id_=0;
+    loading_=true;++results_epoch_;
+    Items().Items().Clear();visible_.clear();pins_.clear();kinds_.clear();Search().Text(L"");
+    SearchAll().IsChecked(box_value(false).as<Windows::Foundation::IReference<bool>>());
+    loading_=false;panel_message(L"");sync_tabs();
+    SearchRow().Visibility(Visibility::Collapsed);ResultsRow().Visibility(Visibility::Collapsed);
+    SecretsHost().Visibility(Visibility::Visible);
+    auto resources=Root().Resources();
+    vault_.show(SecretsHost(),hwnd_,Root().RequestedTheme(),destination,
+        resources.Lookup(box_value(L"SecretCardTemplate")).as<DataTemplate>(),
+        resources.Lookup(box_value(L"SecretCardContainer")).as<Style>(),pending);
+    reveal_active_tab();
 }
 void MainWindow::navigate_section(int delta){
     const auto& order=preferences_.order;
