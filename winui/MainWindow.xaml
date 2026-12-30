@@ -203,20 +203,114 @@
                 <RowDefinition Height="Auto"/>
                 <RowDefinition Height="*"/>
             </Grid.RowDefinitions>
-            <ScrollViewer x:Name="EmojiCategoryScroll" Visibility="Collapsed" HorizontalScrollMode="Enabled"
-                          HorizontalScrollBarVisibility="Auto" VerticalScrollMode="Disabled" VerticalScrollBarVisibility="Disabled"
-                          Margin="0,0,0,6">
-                <StackPanel x:Name="EmojiCategories" Orientation="Horizontal" Spacing="4">
-                    <ToggleButton Content="All" Tag="0" CornerRadius="8" Padding="8,4" AutomationProperties.Name="All" IsChecked="True"/>
-                    <ToggleButton Content="Recent" Tag="1" CornerRadius="8" Padding="8,4" AutomationProperties.Name="Recent"/>
-                    <ToggleButton Content="Faces" Tag="2" CornerRadius="8" Padding="8,4" AutomationProperties.Name="Faces"/>
-                    <ToggleButton Content="People" Tag="3" CornerRadius="8" Padding="8,4" AutomationProperties.Name="People"/>
-                    <ToggleButton Content="Nature" Tag="4" CornerRadius="8" Padding="8,4" AutomationProperties.Name="Nature"/>
-                    <ToggleButton Content="Food" Tag="5" CornerRadius="8" Padding="8,4" AutomationProperties.Name="Food"/>
-                    <ToggleButton Content="Activities" Tag="6" CornerRadius="8" Padding="8,4" AutomationProperties.Name="Activities"/>
-                    <ToggleButton Content="Objects" Tag="7" CornerRadius="8" Padding="8,4" AutomationProperties.Name="Objects and hearts"/>
-                </StackPanel>
-            </ScrollViewer>
+            <Grid x:Name="EmojiCategories" Visibility="Collapsed" ColumnSpacing="2" Margin="0,0,0,6">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                <Button Grid.Column="0" Style="{StaticResource SectionButton}" Width="Auto" HorizontalAlignment="Stretch"
+                        AutomationProperties.Name="All" ToolTipService.ToolTip="All">
+                    <Grid Width="24" Height="28">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="22"/>
+                            <RowDefinition Height="6"/>
+                        </Grid.RowDefinitions>
+                        <FontIcon FontFamily="Segoe Fluent Icons" Glyph="&#xE71D;" FontSize="18" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        <Border Grid.Row="1" Width="14" Height="3" CornerRadius="1.5" VerticalAlignment="Center" HorizontalAlignment="Center"
+                                Background="{ThemeResource AccentFillColorDefaultBrush}" Visibility="Visible"/>
+                    </Grid>
+                </Button>
+                <Button Grid.Column="1" Style="{StaticResource SectionButton}" Width="Auto" HorizontalAlignment="Stretch"
+                        AutomationProperties.Name="Recent" ToolTipService.ToolTip="Recent">
+                    <Grid Width="24" Height="28">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="22"/>
+                            <RowDefinition Height="6"/>
+                        </Grid.RowDefinitions>
+                        <FontIcon FontFamily="Segoe Fluent Icons" Glyph="&#xE823;" FontSize="18" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        <Border Grid.Row="1" Width="14" Height="3" CornerRadius="1.5" VerticalAlignment="Center" HorizontalAlignment="Center"
+                                Background="{ThemeResource AccentFillColorDefaultBrush}" Visibility="Collapsed"/>
+                    </Grid>
+                </Button>
+                <Button Grid.Column="2" Style="{StaticResource SectionButton}" Width="Auto" HorizontalAlignment="Stretch"
+                        AutomationProperties.Name="Faces" ToolTipService.ToolTip="Faces">
+                    <Grid Width="24" Height="28">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="22"/>
+                            <RowDefinition Height="6"/>
+                        </Grid.RowDefinitions>
+                        <FontIcon FontFamily="Segoe Fluent Icons" Glyph="&#xE899;" FontSize="18" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        <Border Grid.Row="1" Width="14" Height="3" CornerRadius="1.5" VerticalAlignment="Center" HorizontalAlignment="Center"
+                                Background="{ThemeResource AccentFillColorDefaultBrush}" Visibility="Collapsed"/>
+                    </Grid>
+                </Button>
+                <Button Grid.Column="3" Style="{StaticResource SectionButton}" Width="Auto" HorizontalAlignment="Stretch"
+                        AutomationProperties.Name="People" ToolTipService.ToolTip="People">
+                    <Grid Width="24" Height="28">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="22"/>
+                            <RowDefinition Height="6"/>
+                        </Grid.RowDefinitions>
+                        <FontIcon FontFamily="Segoe Fluent Icons" Glyph="&#xE716;" FontSize="18" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        <Border Grid.Row="1" Width="14" Height="3" CornerRadius="1.5" VerticalAlignment="Center" HorizontalAlignment="Center"
+                                Background="{ThemeResource AccentFillColorDefaultBrush}" Visibility="Collapsed"/>
+                    </Grid>
+                </Button>
+                <Button Grid.Column="4" Style="{StaticResource SectionButton}" Width="Auto" HorizontalAlignment="Stretch"
+                        AutomationProperties.Name="Nature" ToolTipService.ToolTip="Nature">
+                    <Grid Width="24" Height="28">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="22"/>
+                            <RowDefinition Height="6"/>
+                        </Grid.RowDefinitions>
+                        <FontIcon FontFamily="Segoe Fluent Icons" Glyph="&#xE8BE;" FontSize="18" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        <Border Grid.Row="1" Width="14" Height="3" CornerRadius="1.5" VerticalAlignment="Center" HorizontalAlignment="Center"
+                                Background="{ThemeResource AccentFillColorDefaultBrush}" Visibility="Collapsed"/>
+                    </Grid>
+                </Button>
+                <Button Grid.Column="5" Style="{StaticResource SectionButton}" Width="Auto" HorizontalAlignment="Stretch"
+                        AutomationProperties.Name="Food" ToolTipService.ToolTip="Food">
+                    <Grid Width="24" Height="28">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="22"/>
+                            <RowDefinition Height="6"/>
+                        </Grid.RowDefinitions>
+                        <FontIcon FontFamily="Segoe Fluent Icons" Glyph="&#xEC32;" FontSize="18" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        <Border Grid.Row="1" Width="14" Height="3" CornerRadius="1.5" VerticalAlignment="Center" HorizontalAlignment="Center"
+                                Background="{ThemeResource AccentFillColorDefaultBrush}" Visibility="Collapsed"/>
+                    </Grid>
+                </Button>
+                <Button Grid.Column="6" Style="{StaticResource SectionButton}" Width="Auto" HorizontalAlignment="Stretch"
+                        AutomationProperties.Name="Activities" ToolTipService.ToolTip="Activities">
+                    <Grid Width="24" Height="28">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="22"/>
+                            <RowDefinition Height="6"/>
+                        </Grid.RowDefinitions>
+                        <FontIcon FontFamily="Segoe Fluent Icons" Glyph="&#xE7FC;" FontSize="18" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        <Border Grid.Row="1" Width="14" Height="3" CornerRadius="1.5" VerticalAlignment="Center" HorizontalAlignment="Center"
+                                Background="{ThemeResource AccentFillColorDefaultBrush}" Visibility="Collapsed"/>
+                    </Grid>
+                </Button>
+                <Button Grid.Column="7" Style="{StaticResource SectionButton}" Width="Auto" HorizontalAlignment="Stretch"
+                        AutomationProperties.Name="Objects and hearts" ToolTipService.ToolTip="Objects and hearts">
+                    <Grid Width="24" Height="28">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="22"/>
+                            <RowDefinition Height="6"/>
+                        </Grid.RowDefinitions>
+                        <FontIcon FontFamily="Segoe Fluent Icons" Glyph="&#xEB51;" FontSize="18" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        <Border Grid.Row="1" Width="14" Height="3" CornerRadius="1.5" VerticalAlignment="Center" HorizontalAlignment="Center"
+                                Background="{ThemeResource AccentFillColorDefaultBrush}" Visibility="Collapsed"/>
+                    </Grid>
+                </Button>
+            </Grid>
             <ListView x:Name="Items" Grid.Row="1" SelectionMode="Single" Padding="0" ScrollViewer.VerticalScrollBarVisibility="Auto" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
                 <ListView.ItemsPanel>
                     <ItemsPanelTemplate><ItemsStackPanel Orientation="Vertical"/></ItemsPanelTemplate>
