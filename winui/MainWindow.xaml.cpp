@@ -118,7 +118,7 @@ void MainWindow::render(const std::vector<repaste::Item>& history,bool pinned,ui
         if(pinned&&!item.pinned)continue;
         const wchar_t* type=item.image()?L"Image":item.rich()?L"Formatted text":L"Text";
         if(!repaste::matches(item.text,q)&&!repaste::matches(type,q))continue;
-        std::wstring label=item.pinned?L"[Pinned] ":L"";
+        std::wstring label;
         if(item.image())label+=L"[Image] ";else if(item.rich())label+=L"[Formatted] ";
         label+=item.text.substr(0,240);
         if(item.text.size()>240)label+=L"\u2026";
@@ -251,7 +251,9 @@ void MainWindow::key_down(Input::KeyRoutedEventArgs const& e) {
     const auto key=e.Key();
     const bool ctrl=held(VK_CONTROL),shift=held(VK_SHIFT),alt=held(VK_MENU);
     const bool in_search=Search().FocusState()!=FocusState::Unfocused;
-    const bool in_list=Items().FocusState()!=FocusState::Unfocused;
+    const auto focused=Input::FocusManager::GetFocusedElement(Root().XamlRoot());
+    const int focused_row=card_index(focused);
+    const bool in_list=(Items().FocusState()!=FocusState::Unfocused||focused_row>=0)&&!focused.try_as<Button>();
     if(key!=VirtualKey::Enter && key!=VirtualKey::Shift)plain_id_=0;
     const auto digit=static_cast<unsigned>(key);
     if(alt&&!ctrl&&!shift&&(in_search||in_list)&&digit>=0x31&&digit<=0x39){
@@ -271,7 +273,7 @@ void MainWindow::key_down(Input::KeyRoutedEventArgs const& e) {
     else if(key==VirtualKey::Tab&&ctrl)navigate_section(shift?-1:1);
     else if(ctrl&&static_cast<unsigned>(key)>=0x31&&static_cast<unsigned>(key)<=0x39)numbered_section(static_cast<unsigned>(key)-0x31);
     else if(key==VirtualKey::F10&&shift){
-        const auto index=Items().SelectedIndex();
+        const auto index=focused_row>=0?focused_row:Items().SelectedIndex();
         if(index>=0){
             auto anchor=Items().ContainerFromIndex(index).try_as<FrameworkElement>();
             show_card_menu(index,anchor?anchor:Items().as<FrameworkElement>());
@@ -424,7 +426,7 @@ void MainWindow::render_all(){
         for(const auto& item:core::clipboard_items()){
             const wchar_t* type=item.image()?L"Image":item.rich()?L"Formatted text":L"Text";
             if(!repaste::matches(item.text,q)&&!repaste::matches(type,q))continue;
-            std::wstring label=L"Clipboard · ";if(item.pinned)label+=L"[Pinned] ";
+            std::wstring label=L"Clipboard · ";
             label+=type;label+=L"  ";label+=item.text.substr(0,240);
             if(item.text.empty())label+=std::to_wstring((item.bytes()+1023)/1024)+L" KiB";
             add(RecentKind::clipboard,item.id,item.pinned,label);
