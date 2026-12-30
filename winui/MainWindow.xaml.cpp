@@ -6,6 +6,11 @@
 #include <microsoft.ui.xaml.window.h>
 #include <winrt/Microsoft.UI.Xaml.Automation.h>
 #include <shellapi.h>
+#include <commctrl.h>
+#include <windowsx.h>
+#include <dwmapi.h>
+#include <winrt/Microsoft.UI.Input.h>
+#pragma comment(lib,"dwmapi.lib")
 #include <algorithm>
 #include <cstring>
 #include "../src/search.hpp"
@@ -26,6 +31,32 @@ static bool matches_prompt(const repaste::Prompt& p,const std::wstring& q) {
 
 // An explicit DPI-scaled window region keeps the popup rounded even when
 // the compositor does not round a title-bar-free resizable window.
+static LRESULT CALLBACK quick_panel_frame(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR id,DWORD_PTR){
+    switch(msg){
+    case WM_NCCALCSIZE:
+        // Keep the resizable native window style, but give its entire area to XAML.
+        return 0;
+    case WM_NCPAINT:
+        return 0;
+    case WM_NCHITTEST: {
+        RECT r{};
+        GetWindowRect(hwnd,&r);
+        const int edge=MulDiv(6,static_cast<int>(GetDpiForWindow(hwnd)),96);
+        const int x=GET_X_LPARAM(lp),y=GET_Y_LPARAM(lp);
+        const bool left=x<r.left+edge,right=x>=r.right-edge;
+        const bool top=y<r.top+edge,bottom=y>=r.bottom-edge;
+        if(top)return left?HTTOPLEFT:right?HTTOPRIGHT:HTTOP;
+        if(bottom)return left?HTBOTTOMLEFT:right?HTBOTTOMRIGHT:HTBOTTOM;
+        if(left)return HTLEFT;
+        if(right)return HTRIGHT;
+        return HTCLIENT;
+    }
+    case WM_NCDESTROY:
+        RemoveWindowSubclass(hwnd,quick_panel_frame,id);
+        break;
+    }
+    return DefSubclassProc(hwnd,msg,wp,lp);
+}
 static void round_quick_panel(HWND hwnd){
     RECT r{};
     if(!GetWindowRect(hwnd,&r)||r.right<=r.left||r.bottom<=r.top)return;
@@ -42,6 +73,10 @@ MainWindow::MainWindow() {
     auto presenter=AppWindow().Presenter().as<Microsoft::UI::Windowing::OverlappedPresenter>();
     presenter.SetBorderAndTitleBar(true,false);
     presenter.IsMinimizable(false);presenter.IsMaximizable(false);presenter.IsResizable(true);
+    SetWindowSubclass(hwnd_,quick_panel_frame,1,0);
+    const COLORREF no_border=DWMWA_COLOR_NONE;
+    DwmSetWindowAttribute(hwnd_,DWMWA_BORDER_COLOR,&no_border,sizeof(no_border));
+    SetWindowPos(hwnd_,nullptr,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE|SWP_FRAMECHANGED);
     AppWindow().Changed([this](auto const&,Microsoft::UI::Windowing::AppWindowChangedEventArgs const& e){
         if(e.DidSizeChange())round_quick_panel(hwnd_);
     });
@@ -68,7 +103,15 @@ MainWindow::MainWindow() {
     SearchAll().Checked([this](auto const&,auto const&){if(!loading_)set_search_all(true);});
     SearchAll().Unchecked([this](auto const&,auto const&){if(!loading_)set_search_all(false);});
     EmojiSource().SelectionChanged([this](auto const&,auto const&){if(preference_loading_)return;const int i=EmojiSource().SelectedIndex();if(i<0||i>1)return;auto next=preferences_;next.emoji=static_cast<DWORD>(i);if(repaste::save_ui_preferences(next))preferences_=next;else{preference_loading_=true;EmojiSource().SelectedIndex(preferences_.emoji);preference_loading_=false;panel_message(L"Could not save preferences.");}if(shown_&&section_==4){clear_media();selection_changed();}});
-    ManageButton().Click([this](auto const&,auto const&){open_manager();});
+    SettingsButton().Click([this](auto const&,auto const&){open_settings();});
+    DragArea().PointerPressed([this](auto const&,Input::PointerRoutedEventArgs const& e){
+        if(!e.GetCurrentPoint(DragArea()).Properties().IsLeftButtonPressed())return;
+        e.Handled(true);
+        POINT cursor{};
+        GetCursorPos(&cursor);
+        ReleaseCapture();
+        SendMessageW(hwnd_,WM_NCLBUTTONDOWN,HTCAPTION,MAKELPARAM(cursor.x,cursor.y));
+    });
     ClosePanelButton().Click([this](auto const&,auto const&){core::dismiss();});
     SecretsButton().Click([this](auto const&,auto const&){show_secrets();});
     Items().SelectionChanged([this](auto const&,auto const&){if(!loading_)selection_changed();});
@@ -299,8 +342,13 @@ void MainWindow::key_down(Input::KeyRoutedEventArgs const& e) {
     if(!shown_||composing_)return;
     const auto key=e.Key();
     const bool ctrl=held(VK_CONTROL),shift=held(VK_SHIFT),alt=held(VK_MENU);
-    const bool in_search=Search().FocusState()!=FocusState::Unfocused;
     const auto focused=Input::FocusManager::GetFocusedElement(Root().XamlRoot());
+    bool in_search=false,in_panel=false,in_combo=false;
+    for(auto node=focused.try_as<DependencyObject>();node;node=Media::VisualTreeHelper::GetParent(node)){
+        if(node==Search().as<DependencyObject>())in_search=true;
+        if(node.try_as<ComboBox>())in_combo=true;
+        if(node==Root().as<DependencyObject>()){in_panel=true;break;}
+    }
     const int focused_row=card_index(focused);
     const bool in_list=(Items().FocusState()!=FocusState::Unfocused||focused_row>=0)&&!focused.try_as<Button>();
     if(key!=VirtualKey::Enter && key!=VirtualKey::Shift)plain_id_=0;
@@ -333,7 +381,7 @@ void MainWindow::key_down(Input::KeyRoutedEventArgs const& e) {
     else if(key==VirtualKey::Enter&&in_search&&!search_all_&&section_==7&&!ctrl&&!shift) {search_online();}
     else if(key==VirtualKey::Enter&&(in_search||in_list)) {
         if(shift&&!ctrl){plain_id_=row_id();plain_kind_=selected_kind();}else transfer(ctrl);
-    } else if(in_search&&(key==VirtualKey::Up||key==VirtualKey::Down)&&!visible_.empty()) {
+    } else if(in_panel&&!in_combo&&!ctrl&&!alt&&!shift&&(key==VirtualKey::Up||key==VirtualKey::Down)&&!visible_.empty()) {
         const int next=std::clamp(Items().SelectedIndex()+(key==VirtualKey::Up?-1:1),0,static_cast<int>(visible_.size())-1);
         Items().SelectedIndex(next);Items().ScrollIntoView(Items().SelectedItem());
     } else return;
