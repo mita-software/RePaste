@@ -97,7 +97,7 @@ private:
     std::vector<repaste::Attachment> draft_attachments_;
     repaste::AttachmentClipboard attachment_clipboard_;
     Microsoft::UI::Xaml::Controls::GridView attachment_list_{nullptr};
-    Microsoft::UI::Xaml::Controls::Expander attachment_expander_{nullptr};
+    Microsoft::UI::Xaml::Controls::TextBlock attachment_heading_{nullptr};
     std::vector<Microsoft::UI::Xaml::Controls::Image> attachment_tiles_;
     std::vector<Microsoft::UI::Xaml::Controls::FontIcon> attachment_icons_;
     std::vector<bool> attachment_decoded_;
