@@ -5,7 +5,8 @@
     <Grid x:Name="Root" Background="{ThemeResource ApplicationPageBackgroundThemeBrush}" Padding="10" RowSpacing="8">
         <Grid.Resources>
             <DataTemplate x:Key="SecretCardTemplate">
-                <Border Height="84" CornerRadius="6" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                <Grid Height="84">
+                <Border CornerRadius="6" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                         BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" Padding="12,8">
                     <Grid>
                         <StackPanel VerticalAlignment="Center" Spacing="4">
@@ -15,6 +16,8 @@
                         </StackPanel>
                     </Grid>
                 </Border>
+                <Border x:Name="SecretSelectionBorder" CornerRadius="6" BorderThickness="2" BorderBrush="{ThemeResource TextFillColorPrimaryBrush}" Visibility="Collapsed" IsHitTestVisible="False"/>
+                </Grid>
             </DataTemplate>
             <Style x:Key="SecretCardContainer" TargetType="ListViewItem">
                 <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
