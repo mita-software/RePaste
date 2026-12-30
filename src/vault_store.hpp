@@ -187,9 +187,18 @@ public:
     // authentication state. A protected source requires the corresponding local
     // policy to be configured and authenticated before staging.
     bool stage_restore_file(const std::vector<SecretRecord>& next,VaultMode source_mode,UINT source_timeout,Bytes& encrypted) const{
-        if(!loaded_||!exists_||!unlocked_||expired()||source_timeout<10||source_timeout>3600||
-            (source_mode!=VaultMode::open&&source_mode!=VaultMode::pin&&source_mode!=VaultMode::hello)||
-            (source_mode!=VaultMode::open&&source_mode!=mode_))return false;
+        if(!loaded_||source_timeout<10||source_timeout>3600||
+            (source_mode!=VaultMode::open&&source_mode!=VaultMode::pin&&source_mode!=VaultMode::hello))return false;
+        if(!exists_){
+            if(source_mode!=VaultMode::open)return false;
+            SecretKey key;SecretBytes plain,primary;Bytes cipher,file;
+            if(!vault_crypto::random(key.value.data(),32)||!encode(next,plain)||
+                !vault_crypto::aead(true,key.value,plain.data(),plain.size(),cipher,"RePaste vault records v1"))return false;
+            primary.assign(key.value.begin(),key.value.end());
+            if(!encode_local_file(VaultMode::open,primary,{},cipher,source_timeout,file))return false;
+            encrypted.swap(file);return true;
+        }
+        if(!unlocked_||expired()||(source_mode!=VaultMode::open&&source_mode!=mode_))return false;
         SecretBytes plain;Bytes cipher,file;
         if(!encode(next,plain)||
             !vault_crypto::aead(true,key_.value,plain.data(),plain.size(),cipher,"RePaste vault records v1"))return false;
