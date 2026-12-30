@@ -87,5 +87,35 @@ int main(){
     decoded=prepare(history_only);
     if(!decoded||prepare_history_replacement(history_only,*decoded,retained)||
         retained.size()!=max_items)return 31;
+
+    // Destination ciphertext is staged without touching the live stores.
+    auto history_candidate=prepare(history_only);
+    if(!history_candidate)return 32;
+    auto files=stage_files(history_only,*history_candidate,items,nullptr);
+    if(!files||files->history_file.empty()||!files->prompt_file.empty()||!files->vault_file.empty())return 33;
+    const auto unprotect=[](Bytes& encrypted,SecretBytes& plain){
+        DATA_BLOB in{static_cast<DWORD>(encrypted.size()),encrypted.data()},out{};
+        if(!CryptUnprotectData(&in,nullptr,nullptr,nullptr,nullptr,CRYPTPROTECT_UI_FORBIDDEN,&out))return false;
+        plain.assign(out.pbData,out.pbData+out.cbData);
+        SecureZeroMemory(out.pbData,out.cbData);LocalFree(out.pbData);return true;
+    };
+    SecretBytes restored_history;
+    HistoryData roundtrip;
+    if(!unprotect(files->history_file,restored_history)||
+        !HistoryStore::import_records(restored_history.data(),restored_history.size(),roundtrip.items)||
+        roundtrip.items.size()!=2||roundtrip.items[0].id!=p.id||roundtrip.items[1].id!=incoming.id)return 34;
+    Archive prompt_only;
+    if(!PromptStore::export_records({}, {},prompt_only.sections[prompts]))return 35;
+    auto prompt_candidate=prepare(prompt_only);
+    if(!prompt_candidate)return 36;
+    files=stage_files(prompt_only,*prompt_candidate,items,nullptr);
+    if(!files||!files->history_file.empty()||files->prompt_file.empty()||!files->vault_file.empty())return 37;
+    SecretBytes restored_prompts;
+    std::vector<Prompt> decoded_prompts;std::vector<std::wstring> decoded_categories;
+    if(!unprotect(files->prompt_file,restored_prompts)||
+        !PromptStore::import_records(restored_prompts.data(),restored_prompts.size(),decoded_prompts,decoded_categories)||
+        !decoded_prompts.empty()||!decoded_categories.empty())return 38;
+    auto full_candidate=prepare(typed);
+    if(!full_candidate||stage_files(typed,*full_candidate,items,nullptr))return 39;
     return 0;
 }
