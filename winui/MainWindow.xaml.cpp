@@ -1028,13 +1028,14 @@ void MainWindow::settings_page(){
     Button down;down.Content(box_value(L"Move down"));actions.Children().Append(down);
     Button toggle;toggle.Content(box_value(L"Hide"));actions.Children().Append(toggle);
     Button reset;reset.Content(box_value(L"Reset tab layout"));reset.HorizontalAlignment(HorizontalAlignment::Left);layout.Children().Append(reset);
-    auto update_actions=[draft,list,up,down,toggle](){
-        const int index=list.SelectedIndex();
+    auto update_actions=[draft,up,down,toggle](int index){
         const bool selected=index>=0&&index<9;
         up.IsEnabled(selected&&index>0);down.IsEnabled(selected&&index<8);toggle.IsEnabled(selected);
         toggle.Content(box_value(selected&&draft->visible(draft->order[size_t(index)])?L"Hide":L"Show"));
     };
-    list.SelectionChanged([update_actions](auto const&,auto const&){update_actions();});update_actions();
+    list.SelectionChanged([update_actions](Windows::Foundation::IInspectable const& sender,auto const&){
+        update_actions(sender.as<ListView>().SelectedIndex());
+    });update_actions(list.SelectedIndex());
     auto move=[draft,list,refresh,remember_default](int delta){
         const int i=list.SelectedIndex(),j=i+delta;if(i<0||j<0||j>=9)return;remember_default();
         std::swap(draft->order[size_t(i)],draft->order[size_t(j)]);refresh();list.SelectedIndex(j);
@@ -1139,6 +1140,14 @@ void MainWindow::settings_page(){
         }
         preferences_=next;preferences_valid_=true;apply_preferences();status.Text(L"Settings saved.");
     });
+    // Make edits after a successful save visible without changing the
+    // existing explicit, validated save operation.
+    const auto changed=[status](auto const&,auto const&){status.Text(L"Unsaved changes");};
+    for(const auto& box:{theme,emoji,default_box,prompts_key,secrets_key})box.SelectionChanged(changed);
+    for(const auto& box:{count,storage})box.ValueChanged(changed);
+    for(const auto& box:{winv,replace_emoji,thumbs,startup})box.Toggled(changed);
+    excluded.TextChanged(changed);
+    for(const auto& button:{up,down,toggle,reset})button.Click(changed);
     settings_root_=root;manager_.Title(L"RePaste — Settings");manager_.Content(root);
 }
 
