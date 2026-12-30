@@ -9,10 +9,16 @@ namespace winrt::RePastePreview::implementation {
 using namespace Microsoft::UI::Xaml;
 using namespace Microsoft::UI::Xaml::Controls;
 
-// Independent surface: no vault rows or queries enter the general panel.
+// Isolated content hosted inside the Quick Panel; vault records never enter the general list.
 class VaultView {
     repaste::VaultStore store_;
-    Window window_{nullptr};
+    ContentControl host_{nullptr};
+    DataTemplate card_template_{nullptr};
+    Style card_container_{nullptr};
+    std::wstring pending_secret_;
+    bool transferring_{};
+    bool list_page_{};
+    void clear_pending(){repaste::vault_crypto::wipe(pending_secret_);pending_secret_.clear();}
     DispatcherTimer timer_{nullptr};
     StackPanel root_{nullptr};
     TextBlock status_{nullptr};
@@ -58,7 +64,7 @@ class VaultView {
     }
     void reset_controls(){
         if(timer_)timer_.Stop();
-        loading_=true;
+        loading_=true;list_page_=false;
         for(const auto& box:credentials_){box.PasswordRevealMode(PasswordRevealMode::Hidden);box.Password(L"");}
         credentials_.clear();
         if(search_)search_.Text(L"");
@@ -70,18 +76,16 @@ class VaultView {
     }
     void page(const wchar_t* heading){
         reset_controls();
-        root_=StackPanel();root_.Spacing(10);root_.Padding(Thickness{20,20,20,20});root_.RequestedTheme(theme_);
-        TextBlock head=label(root_,heading);head.FontSize(24);
-        ScrollViewer scroll;scroll.Content(root_);window_.Content(scroll);
+        root_=StackPanel();root_.Spacing(8);root_.Padding(Thickness{4,0,4,4});root_.RequestedTheme(theme_);
+        if(*heading){TextBlock head=label(root_,heading);head.FontSize(16);head.FontWeight(Windows::UI::Text::FontWeights::SemiBold());}
+        ScrollViewer scroll;scroll.Content(root_);host_.Content(scroll);
     }
     void auth_page(bool setup=false,bool recovery=false){
-        page(L"Secrets");
+        page(L"Unlock Secrets");
         if(!valid_){label(root_,L"Encrypted vault unavailable. Existing data has not been changed.");return;}
         if(setup||!store_.exists()){policy_page();return;}
         if(store_.mode()==repaste::VaultMode::open){
-            label(root_,L"Open mode: anyone with access to this Windows account can open the vault.");
-            auto unlock=button(root_,L"Open vault");status_=label(root_,L"");
-            unlock.Click([this](auto const&,auto const&){if(visible_&&store_.unlock())editor_page();else message(L"Could not open vault.");});
+            if(store_.unlock())editor_page();else label(root_,L"Could not open vault.");
             return;
         }
         if(store_.mode()==repaste::VaultMode::hello&&!recovery){
@@ -95,12 +99,17 @@ class VaultView {
         auto credential=password(root_,recovery?L"Recovery password":L"RePaste PIN");
         auto unlock=button(root_,L"Unlock");auto toggle=button(root_,recovery?(store_.mode()==repaste::VaultMode::hello?L"Use Windows Hello":L"Use PIN"):L"Use recovery password");status_=label(root_,L"");
         toggle.Click([this,credential,recovery](auto const&,auto const&){credential.Password(L"");auth_page(false,!recovery);});
-        unlock.Click([this,credential,recovery](auto const&,auto const&){
+        const auto submit=[this,credential,recovery]{
             if(!visible_||hello_busy_)return;
             std::wstring value=credential.Password().c_str();credential.Password(L"");
             const bool ok=store_.unlock(value,recovery);repaste::vault_crypto::wipe(value);
             if(ok){recovered_=recovery;editor_page();}else message(L"Could not unlock. Check credentials or try again later.");
+        };
+        unlock.Click([submit](auto const&,auto const&){submit();});
+        credential.KeyDown([submit](auto const&,Input::KeyRoutedEventArgs const& e){
+            if(e.Key()==Windows::System::VirtualKey::Enter){e.Handled(true);submit();}
         });
+        credential.Focus(FocusState::Programmatic);
     }
     winrt::fire_and_forget hello_unlock(){
         if(!visible_||hello_busy_||store_.mode()!=repaste::VaultMode::hello)co_return;
@@ -155,8 +164,8 @@ class VaultView {
     }
     void policy_page(){
         if(store_.exists()&&!ready())return;
-        page(L"Vault access");
-        label(root_,L"Windows Hello uses a device-local protected key. PIN adds independent protection. Open relies on your Windows account.");
+        page(store_.exists()?L"Access settings":L"Set up Secrets");
+        label(root_,L"Choose how to unlock your secrets.");
         ComboBox mode;mode.Items().Append(box_value(L"PIN"));mode.Items().Append(box_value(L"Open"));mode.Items().Append(box_value(L"Windows Hello"));mode.SelectedIndex(store_.mode()==repaste::VaultMode::hello?2:store_.mode()==repaste::VaultMode::open&&store_.exists()?1:0);
         root_.Children().Append(mode);
         auto current=password(root_,recovered_?L"Current recovery password":L"Current PIN (when changing protected access)");
@@ -165,7 +174,15 @@ class VaultView {
         auto recovery=password(root_,L"Recovery password (at least 12 characters)"),again=password(root_,L"Confirm recovery password");
         auto timeout=text(root_,L"Auto-lock seconds (10–3600)",4);timeout.Text(hstring(std::to_wstring(store_.timeout())));
         auto consent=CheckBox();consent.Content(box_value(L"I understand Open mode has no additional authentication."));root_.Children().Append(consent);
-        auto save=button(root_,L"Save access settings");status_=label(root_,L"");
+        const auto fields=[mode,pin,confirm,recovery,again,consent,timeout]{
+            const int i=mode.SelectedIndex();
+            pin.Visibility(i==0?Visibility::Visible:Visibility::Collapsed);confirm.Visibility(pin.Visibility());
+            recovery.Visibility(i==1?Visibility::Collapsed:Visibility::Visible);again.Visibility(recovery.Visibility());
+            consent.Visibility(i==1?Visibility::Visible:Visibility::Collapsed);
+            timeout.Visibility(i==1?Visibility::Collapsed:Visibility::Visible);
+        };
+        fields();mode.SelectionChanged([fields](auto const&,auto const&){fields();});
+        auto save=button(root_,store_.exists()?L"Save":L"Continue");status_=label(root_,L"");
         if(store_.exists()){auto cancel=button(root_,L"Cancel");cancel.Click([this](auto const&,auto const&){if(ready())editor_page();});}
         save.Click([this,mode,current,pin,confirm,recovery,again,timeout,consent](auto const&,auto const&){
             if(!visible_||(store_.exists()&&!ready()))return;
@@ -196,7 +213,9 @@ class VaultView {
             ids_.push_back(r.id);
             list_.Items().Append(box_value(hstring(r.category.empty()?r.title:r.title+L" — "+r.category)));
         }
-        repaste::vault_crypto::wipe(q);list_.SelectedIndex(selected);loading_=false;
+        repaste::vault_crypto::wipe(q);
+        if(selected<0&&!ids_.empty())selected=0;
+        list_.SelectedIndex(selected);editing_=selected>=0?ids_[size_t(selected)]:0;loading_=false;
     }
     void edit(uint64_t id){
         if(!ready())return;
@@ -230,7 +249,7 @@ class VaultView {
             if(r==next.end())return;r->wipe();*r=record;
         }
         if(!store_.save(next)){message(L"Could not save. Title and secret are required.");return;}
-        edit(record.id);refresh();message(L"Saved");
+        editor_page();message(L"Saved");
     }
     void remove(){
         if(!ready()||!editing_)return;
@@ -240,7 +259,7 @@ class VaultView {
             if(!ready()||id!=editing_)return;
             auto next=store_.records();
             next.erase(std::remove_if(next.begin(),next.end(),[=](const auto& r){return r.id==id;}),next.end());
-            if(store_.save(next)){edit(0);refresh();message(L"Deleted");}else message(L"Could not delete.");
+            if(store_.save(next)){editor_page();message(L"Deleted");}else message(L"Could not delete.");
             confirm.IsEnabled(false);confirm.Visibility(Visibility::Collapsed);
         });
     }
@@ -250,52 +269,118 @@ class VaultView {
         const auto it=std::find_if(records.begin(),records.end(),[&](const auto& r){return r.id==editing_;});
         if(it==records.end())return;
         const std::wstring* value=field==0?&it->username:field==1?&it->secret:field==2?&it->url:&it->notes;
-        if(paste){
-            const auto result=repaste::frontend::paste_secret(hwnd_,destination_,*value,clipboard_seconds_);
-            if(result==repaste::frontend::SecretTransfer::pasted){
-                // Clipboard expiry remains armed; do not clear before target processes Ctrl+V.
-                hide(false);return;
-            }
-            message(result==repaste::frontend::SecretTransfer::copied?L"Automatic paste not confirmed. Value copied privately.":L"Original destination unavailable. Use Copy instead.");
-        }else message(repaste::frontend::copy_secret(hwnd_,*value,clipboard_seconds_)?L"Copied privately. Paste into the intended application.":L"Could not copy the selected field.");
+        if(value->empty()){message(L"This field is empty.");return;}
+        transferring_=true;
+        const auto result=paste?repaste::frontend::paste_secret(hwnd_,destination_,*value,clipboard_seconds_):
+            repaste::frontend::copy_secret(hwnd_,*value,clipboard_seconds_)?repaste::frontend::SecretTransfer::copied:repaste::frontend::SecretTransfer::failed;
+        transferring_=false;
+        if(result==repaste::frontend::SecretTransfer::pasted||(!paste&&result==repaste::frontend::SecretTransfer::copied)){
+            repaste::frontend::dismiss();return;
+        }
+        message(result==repaste::frontend::SecretTransfer::copied?L"Automatic paste not confirmed. Value copied privately.":L"Original destination unavailable. Use Copy instead.");
+    }
+    void activity(){
+        if(store_.mode()!=repaste::VaultMode::open)timer_.Start();
+        root_.PreviewKeyDown([this](auto const&,auto const&){if(store_.unlocked()&&!store_.expired())store_.touch();});
+        root_.PointerPressed([this](auto const&,auto const&){if(store_.unlocked()&&!store_.expired())store_.touch();});
+    }
+    void quick_save_page(){
+        if(!ready()||pending_secret_.empty())return;
+        page(L"Save as secret");
+        auto name=text(root_,L"Name",200);
+        const bool multiline=pending_secret_.find_first_of(L"\r\n")!=std::wstring::npos;
+        name.Text(hstring(std::wstring(multiline?L"Secure note":L"Secret")+L" ("+std::to_wstring(pending_secret_.size())+L" characters)"));
+        label(root_,L"The value stays hidden. The original remains in clipboard history.");
+        StackPanel actions;actions.Orientation(Orientation::Horizontal);actions.Spacing(8);root_.Children().Append(actions);
+        auto save_button=button(actions,L"Save"),cancel=button(actions,L"Cancel");
+        status_=label(root_,L"");
+        const auto submit=[this,name]{
+            if(!ready()||pending_secret_.empty())return;
+            repaste::SecretRecord record;record.title=name.Text().c_str();
+            if(record.title.empty()){message(L"Enter a name.");return;}
+            auto next=store_.records();uint64_t id=0;for(const auto& r:next)id=std::max(id,r.id);
+            if(id>=UINT32_MAX){message(L"Record limit reached.");return;}
+            record.id=id+1;record.secret=pending_secret_;next.push_back(record);
+            if(!store_.save(next)){message(L"Could not save secret.");return;}
+            clear_pending();editor_page();message(L"Saved");
+        };
+        save_button.Click([submit](auto const&,auto const&){submit();});
+        name.KeyDown([submit](auto const&,Input::KeyRoutedEventArgs const& e){if(e.Key()==Windows::System::VirtualKey::Enter){e.Handled(true);submit();}});
+        cancel.Click([this](auto const&,auto const&){clear_pending();editor_page();});
+        activity();name.Focus(FocusState::Programmatic);name.SelectAll();
+    }
+    void edit_page(uint64_t id){
+        if(!ready())return;
+        page(id?L"Edit secret":L"New secret");
+        title_=text(root_,L"Name",200);secret_=password(root_,L"Secret");secret_.MaxLength(16384);
+        auto reveal=CheckBox();reveal.Content(box_value(L"Reveal secret"));root_.Children().Append(reveal);
+        Expander details;details.Header(box_value(L"More fields"));StackPanel fields;fields.Spacing(8);
+        category_=text(fields,L"Category",256);username_=text(fields,L"Username",1024);
+        url_=text(fields,L"URL",2048);notes_=text(fields,L"Notes",16384,true);details.Content(fields);root_.Children().Append(details);
+        StackPanel actions;actions.Orientation(Orientation::Horizontal);actions.Spacing(8);root_.Children().Append(actions);
+        auto save_button=button(actions,L"Save"),cancel=button(actions,L"Cancel");status_=label(root_,L"");
+        save_button.Click([this](auto const&,auto const&){save();});
+        cancel.Click([this](auto const&,auto const&){editor_page();});
+        reveal.Checked([this](auto const&,auto const&){if(ready()&&secret_)secret_.PasswordRevealMode(PasswordRevealMode::Visible);});
+        reveal.Unchecked([this](auto const&,auto const&){if(secret_)secret_.PasswordRevealMode(PasswordRevealMode::Hidden);});
+        for(auto const& box:{title_,category_,username_,url_,notes_})box.TextChanged([this](auto const&,auto const&){if(!loading_&&!store_.expired())store_.touch();});
+        secret_.PasswordChanged([this](auto const&,auto const&){if(!loading_&&!store_.expired())store_.touch();});
+        edit(id);activity();title_.Focus(FocusState::Programmatic);
     }
     void editor_page(){
         if(!ready())return;
-        page(L"Secrets");
-        label(root_,L"Clipboard values may be read by other applications until cleared.");
-        StackPanel actions;actions.Orientation(Orientation::Horizontal);actions.Spacing(8);root_.Children().Append(actions);
-        auto add=button(actions,L"New"),lock_button=button(actions,L"Lock"),settings=button(actions,L"Access settings");
-        search_=text(root_,L"Search vault",256);
-        list_=ListView();list_.MaxHeight(200);root_.Children().Append(list_);
-        title_=text(root_,L"Title",200);category_=text(root_,L"Category",256);username_=text(root_,L"Username",1024);
-        secret_=password(root_,L"Secret");secret_.MaxLength(16384);
-        auto reveal=CheckBox();reveal.Content(box_value(L"Reveal secret"));root_.Children().Append(reveal);
-        url_=text(root_,L"URL",2048);notes_=text(root_,L"Notes",16384,true);
-        auto ttl=ComboBox();ttl.Header(box_value(L"Clear copied value after"));
+        if(!pending_secret_.empty()){quick_save_page();return;}
+        page(L"");
+        // Keep the search/actions above a virtualized, independently scrollable list.
+        Grid layout;layout.RowSpacing(8);
+        RowDefinition top;top.Height(GridLength{1,GridUnitType::Auto});layout.RowDefinitions().Append(top);
+        RowDefinition middle;middle.Height(GridLength{1,GridUnitType::Star});layout.RowDefinitions().Append(middle);
+        RowDefinition bottom;bottom.Height(GridLength{1,GridUnitType::Auto});layout.RowDefinitions().Append(bottom);
+        if(auto old=host_.Content().try_as<ScrollViewer>())old.Content(nullptr);
+        layout.Children().Append(root_);
+        search_=text(root_,L"",256);search_.Header(nullptr);search_.PlaceholderText(L"Search secrets");
+        StackPanel actions;actions.Orientation(Orientation::Horizontal);actions.Spacing(6);root_.Children().Append(actions);
+        auto add=button(actions,L"New"),lock_button=button(actions,L"Lock");
+        lock_button.Visibility(store_.mode()==repaste::VaultMode::open?Visibility::Collapsed:Visibility::Visible);
+        Button more;more.Content(box_value(L"…"));MenuFlyout options;
+        MenuFlyoutItem access;access.Text(L"Access settings");access.Click([this](auto const&,auto const&){policy_page();});options.Items().Append(access);
+        MenuFlyoutItem ttl;ttl.Text(L"Clipboard timeout");ttl.Click([this](auto const&,auto const&){clipboard_page();});options.Items().Append(ttl);
+        more.Flyout(options);actions.Children().Append(more);
+        list_=ListView();list_.SelectionMode(ListViewSelectionMode::Single);list_.ItemTemplate(card_template_);list_.ItemContainerStyle(card_container_);
+        ScrollViewer::SetVerticalScrollBarVisibility(list_,ScrollBarVisibility::Auto);
+        ScrollViewer::SetHorizontalScrollBarVisibility(list_,ScrollBarVisibility::Disabled);
+        Grid::SetRow(list_,1);layout.Children().Append(list_);
+        StackPanel footer;footer.Spacing(4);Grid::SetRow(footer,2);layout.Children().Append(footer);
+        StackPanel transfer;transfer.Orientation(Orientation::Horizontal);transfer.Spacing(6);footer.Children().Append(transfer);
+        auto paste_button=button(transfer,L"Paste secret"),copy_button=button(transfer,L"Copy");
+        Button record_more;record_more.Content(box_value(L"…"));MenuFlyout menu;
+        MenuFlyoutItem edit_item;edit_item.Text(L"Edit");edit_item.Click([this](auto const&,auto const&){if(editing_)edit_page(editing_);});menu.Items().Append(edit_item);
+        for(int i:{0,2,3}){MenuFlyoutItem item;const wchar_t* names[]{L"Copy username",L"Copy secret",L"Copy URL",L"Copy notes"};item.Text(names[i]);item.Click([this,i](auto const&,auto const&){copy(i);});menu.Items().Append(item);}
+        for(int i:{0,2,3}){MenuFlyoutItem item;const wchar_t* names[]{L"Paste username",L"Paste secret",L"Paste URL",L"Paste notes"};item.Text(names[i]);item.Click([this,i](auto const&,auto const&){copy(i,true);});menu.Items().Append(item);}
+        MenuFlyoutItem del;del.Text(L"Delete");del.Click([this](auto const&,auto const&){remove();});menu.Items().Append(del);
+        record_more.Flyout(menu);transfer.Children().Append(record_more);
+        status_=label(footer,L"");status_.FontSize(12);
+        add.Click([this](auto const&,auto const&){edit_page(0);});
+        lock_button.Click([this](auto const&,auto const&){repaste::frontend::clear_secret_clipboard();lock();});
+        paste_button.Click([this](auto const&,auto const&){copy(1,true);});
+        copy_button.Click([this](auto const&,auto const&){copy(1);});
+        search_.TextChanged([this](auto const&,auto const&){if(!loading_)refresh();});
+        list_.SelectionChanged([this](auto const&,auto const&){if(loading_)return;const int i=list_.SelectedIndex();editing_=i>=0&&size_t(i)<ids_.size()?ids_[size_t(i)]:0;});
+        host_.Content(layout);list_page_=true;
+        refresh();activity();search_.Focus(FocusState::Programmatic);
+        if(ids_.empty())message(L"No secrets. Use New or Save as secret from clipboard.");
+    }
+    void clipboard_page(){
+        if(!ready())return;
+        page(L"Clipboard timeout");
+        label(root_,L"Other applications may read copied values until cleared.");
+        ComboBox ttl;
         for(auto t:{L"10 seconds",L"30 seconds",L"60 seconds",L"5 minutes"})ttl.Items().Append(box_value(t));
         ttl.SelectedIndex(clipboard_seconds_==10?0:clipboard_seconds_==60?2:clipboard_seconds_==300?3:1);root_.Children().Append(ttl);
-        StackPanel bottom;bottom.Orientation(Orientation::Horizontal);bottom.Spacing(8);root_.Children().Append(bottom);
-        auto save_button=button(bottom,L"Save");
-        Button more;more.Content(box_value(L"More"));MenuFlyout menu;
-        for(int i=0;i<4;++i){MenuFlyoutItem item;const wchar_t* names[]{L"Copy username",L"Copy secret",L"Copy URL",L"Copy notes"};item.Text(names[i]);item.Click([this,i](auto const&,auto const&){copy(i);});menu.Items().Append(item);}
-        for(int i=0;i<4;++i){MenuFlyoutItem item;const wchar_t* names[]{L"Paste username",L"Paste secret",L"Paste URL",L"Paste notes"};item.Text(names[i]);item.IsEnabled(destination_.window!=nullptr);item.Click([this,i](auto const&,auto const&){copy(i,true);});menu.Items().Append(item);}
-        MenuFlyoutItem del;del.Text(L"Delete");del.Click([this](auto const&,auto const&){remove();});menu.Items().Append(del);more.Flyout(menu);bottom.Children().Append(more);
-        status_=label(root_,L"");
-        add.Click([this,reveal](auto const&,auto const&){reveal.IsChecked(box_value(false).as<Windows::Foundation::IReference<bool>>());edit(0);refresh();});
-        lock_button.Click([this](auto const&,auto const&){repaste::frontend::clear_secret_clipboard();lock();});
-        settings.Click([this](auto const&,auto const&){policy_page();});
-        save_button.Click([this,reveal](auto const&,auto const&){reveal.IsChecked(box_value(false).as<Windows::Foundation::IReference<bool>>());save();});
-        reveal.Checked([this](auto const&,auto const&){if(ready())secret_.PasswordRevealMode(PasswordRevealMode::Visible);});
-        reveal.Unchecked([this](auto const&,auto const&){if(secret_)secret_.PasswordRevealMode(PasswordRevealMode::Hidden);});
         ttl.SelectionChanged([this,ttl](auto const&,auto const&){const UINT durations[]{10,30,60,300};const int i=ttl.SelectedIndex();if(i>=0&&i<4)clipboard_seconds_=durations[i];});
-        search_.TextChanged([this](auto const&,auto const&){if(!loading_)refresh();});
-        list_.SelectionChanged([this,reveal](auto const&,auto const&){if(loading_)return;const int i=list_.SelectedIndex();if(i>=0&&size_t(i)<ids_.size()){reveal.IsChecked(box_value(false).as<Windows::Foundation::IReference<bool>>());edit(ids_[size_t(i)]);}});
-        for(auto const& box:{title_,category_,username_,url_,notes_})box.TextChanged([this](auto const&,auto const&){if(!loading_)store_.touch();});
-        secret_.PasswordChanged([this](auto const&,auto const&){if(!loading_)store_.touch();});
-        root_.PreviewKeyDown([this](auto const&,auto const&){if(store_.unlocked()&&!store_.expired())store_.touch();});
-        refresh();
-        if(store_.mode()!=repaste::VaultMode::open)timer_.Start();
+        auto done=button(root_,L"Done");done.Click([this](auto const&,auto const&){editor_page();});activity();
     }
+
 public:
     bool stage_restore_backup(const repaste::backup::Prepared& prepared,repaste::backup::Bytes& out){
         if(!opened_){opened_=true;valid_=store_.open_local();}
@@ -325,34 +410,53 @@ public:
         }
         return ready()&&repaste::backup::encode_secrets(store_,out);
     }
-    void show(ElementTheme theme,repaste::frontend::PasteTarget destination){
-        if(hello_busy_){if(window_)window_.Activate();return;}
+    void show(ContentControl const& host,HWND hwnd,ElementTheme theme,repaste::frontend::PasteTarget destination,
+        DataTemplate const& card_template,Style const& card_container,std::wstring& pending){
+        if(hello_busy_)return;
         ++security_epoch_;store_.lock();recovered_=false;destination_=destination;
-        theme_=theme;
+        host_=host;hwnd_=hwnd;theme_=theme;card_template_=card_template;card_container_=card_container;
+        clear_pending();pending_secret_.swap(pending);
         if(!opened_){opened_=true;valid_=store_.open_local();}
-        if(!window_){
-            window_=Window();window_.Title(L"RePaste — Secrets");
-            window_.as<IWindowNative>()->get_WindowHandle(&hwnd_);
-            SetWindowPos(hwnd_,nullptr,0,0,650,760,SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE);
+        if(!timer_){
             timer_=DispatcherTimer();timer_.Interval(std::chrono::seconds(1));
             timer_.Tick([this](auto const&,auto const&){if(store_.expired())lock();});
-            window_.AppWindow().Closing([this](auto const&,auto const& e){if(!closing_){e.Cancel(true);hide();}});
-            window_.Activated([this](auto const&,auto const& e){
-                if(visible_&&e.WindowActivationState()==WindowActivationState::Deactivated&&secret_)
-                    secret_.PasswordRevealMode(PasswordRevealMode::Hidden);
-            });
         }
-        visible_=true;auth_page();window_.Activate();
+        visible_=true;auth_page();
+    }
+    bool active()const{return visible_;}
+    bool busy()const{return hello_busy_||transferring_;}
+    void remask(){if(secret_)secret_.PasswordRevealMode(PasswordRevealMode::Hidden);}
+    bool handle_key(Input::KeyRoutedEventArgs const& e){
+        if(!visible_)return false;
+        using Windows::System::VirtualKey;
+        const auto key=e.Key();
+        if(key==VirtualKey::Escape){
+            if(hello_busy_)return true;
+            if(!pending_secret_.empty()){clear_pending();if(store_.unlocked()&&!store_.expired())editor_page();else repaste::frontend::dismiss();return true;}
+            if(list_page_&&search_&&!search_.Text().empty()){search_.Text(L"");return true;}
+            if(!list_page_&&store_.unlocked()&&!store_.expired()){editor_page();return true;}
+            repaste::frontend::dismiss();return true;
+        }
+        if(!list_page_||!list_||hello_busy_)return false;
+        const bool ctrl=(GetKeyState(VK_CONTROL)&0x8000)!=0;
+        const bool shift=(GetKeyState(VK_SHIFT)&0x8000)!=0,alt=(GetKeyState(VK_MENU)&0x8000)!=0;
+        if(ctrl&&key==VirtualKey::F){search_.Focus(FocusState::Programmatic);return true;}
+        if(!ctrl&&!shift&&!alt&&(key==VirtualKey::Up||key==VirtualKey::Down)&&!ids_.empty()){
+            list_.SelectedIndex(std::clamp(list_.SelectedIndex()+(key==VirtualKey::Up?-1:1),0,static_cast<int>(ids_.size())-1));
+            list_.ScrollIntoView(list_.SelectedItem());return true;
+        }
+        // Secret transfer remains an explicit field action, never automatic after unlock.
+        return false;
     }
     void lock(){
-        ++security_epoch_;store_.lock();recovered_=false;
-        if(window_){reset_controls();if(visible_)auth_page();else window_.Content(nullptr);}
+        ++security_epoch_;store_.lock();recovered_=false;clear_pending();
+        if(host_){reset_controls();if(visible_)auth_page();else host_.Content(nullptr);}
     }
     void hide(bool clear_clipboard=true){
-        visible_=false;destination_={};lock();if(window_)window_.AppWindow().Hide();
+        visible_=false;destination_={};lock();
         if(clear_clipboard)repaste::frontend::clear_secret_clipboard();
     }
-    void close(){hide();closing_=true;if(window_)window_.Close();window_=nullptr;}
+    void close(){hide();closing_=true;host_=nullptr;}
     void theme(ElementTheme value){theme_=value;if(root_)root_.RequestedTheme(value);}
 };
 }
