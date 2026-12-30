@@ -103,7 +103,7 @@ MainWindow::MainWindow() {
     SearchAll().Checked([this](auto const&,auto const&){if(!loading_)set_search_all(true);});
     SearchAll().Unchecked([this](auto const&,auto const&){if(!loading_)set_search_all(false);});
     for(uint32_t i=0;i<EmojiCategories().Children().Size();++i){
-        auto tab=EmojiCategories().Children().GetAt(i).as<Primitives::ToggleButton>();
+        auto tab=EmojiCategories().Children().GetAt(i).as<Button>();
         tab.Click([this,i](auto const&,auto const&){
             if(loading_||section_!=4||search_all_)return;
             emoji_category_=static_cast<int>(i);
@@ -561,7 +561,7 @@ void MainWindow::sync_tabs(){
     const wchar_t* hints[]{L"Search clipboard",L"Search pinned items",L"Search prompts",L"Search recent items",L"Search emoji",L"Search kaomoji",L"Search symbols",L"Search public-domain GIFs",L"Search secrets"};
     Search().PlaceholderText(search_all_?L"Search all local content":hints[section_]);
     Automation::AutomationProperties::SetName(Search(),Search().PlaceholderText());
-    EmojiCategoryScroll().Visibility(!search_all_&&section_==4?Visibility::Visible:Visibility::Collapsed);
+    EmojiCategories().Visibility(!search_all_&&section_==4?Visibility::Visible:Visibility::Collapsed);
     sync_emoji_categories();
     OnlineSearch().Visibility(!search_all_&&section_==7?Visibility::Visible:Visibility::Collapsed);
     set_emoji_grid(!search_all_&&section_==4);
@@ -648,8 +648,11 @@ winrt::fire_and_forget MainWindow::load_emoji_tiles(){
 }
 void MainWindow::sync_emoji_categories(){
     for(uint32_t i=0;i<EmojiCategories().Children().Size();++i){
-        auto tab=EmojiCategories().Children().GetAt(i).as<Primitives::ToggleButton>();
-        tab.IsChecked(box_value(static_cast<int>(i)==emoji_category_).as<Windows::Foundation::IReference<bool>>());
+        auto tab=EmojiCategories().Children().GetAt(i).as<Button>();
+        const bool selected=static_cast<int>(i)==emoji_category_;
+        Automation::AutomationProperties::SetItemStatus(tab,selected?L"Selected":L"");
+        auto content=tab.Content().as<Grid>();
+        content.Children().GetAt(1).as<Border>().Visibility(selected?Visibility::Visible:Visibility::Collapsed);
     }
 }
 void MainWindow::render_extra(){
