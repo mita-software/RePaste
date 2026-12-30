@@ -1,36 +1,124 @@
-<Window x:Class="RePastePreview.MainWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
- <Grid x:Name="Root" Padding="16" RowSpacing="10" Background="{ThemeResource ApplicationPageBackgroundThemeBrush}">
-  <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-  <Grid ColumnSpacing="12"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-   <TextBlock Text="RePaste" Style="{StaticResource SubtitleTextBlockStyle}" VerticalAlignment="Center"/>
-   <ComboBox x:Name="Theme" Grid.Column="1" SelectedIndex="0" AutomationProperties.Name="Theme"><ComboBoxItem Content="System"/><ComboBoxItem Content="Light"/><ComboBoxItem Content="Dark"/></ComboBox>
-   <Button x:Name="ManageButton" Grid.Column="2" Content="Manage"/>
-  </Grid>
-  <ScrollViewer Grid.Row="1" HorizontalScrollMode="Enabled" HorizontalScrollBarVisibility="Auto" VerticalScrollMode="Disabled" VerticalScrollBarVisibility="Disabled"><StackPanel x:Name="TabStrip" Orientation="Horizontal" Spacing="8"><RadioButton x:Name="ClipboardTab" Content="Clipboard" GroupName="section" IsChecked="True"/><RadioButton x:Name="PinnedTab" Content="Pinned" GroupName="section"/><RadioButton x:Name="PromptsTab" Content="AI Prompts" GroupName="section"/><Button x:Name="SecretsButton" Content="Secrets"/><RadioButton x:Name="RecentTab" Content="Recent" GroupName="section"/><RadioButton x:Name="EmojiTab" Content="Emoji" GroupName="section"/><RadioButton x:Name="GifTab" Content="GIF" GroupName="section"/><RadioButton x:Name="KaomojiTab" Content="Kaomoji" GroupName="section"/><RadioButton x:Name="SymbolsTab" Content="Symbols" GroupName="section"/></StackPanel></ScrollViewer>
-  <Grid Grid.Row="2" ColumnSpacing="8"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-   <TextBox x:Name="Search" PlaceholderText="Search clipboard" MaxLength="256" AutomationProperties.Name="Search clipboard" TextReadingOrder="DetectFromContent"/>
-   <ComboBox x:Name="EmojiSource" Grid.Column="1" Visibility="Collapsed" SelectedIndex="0" AutomationProperties.Name="Emoji source"><ComboBoxItem Content="Windows"/><ComboBoxItem Content="Twemoji"/></ComboBox>
-   <Button x:Name="OnlineSearch" Grid.Column="2" Content="Search online" Visibility="Collapsed"/>
-   <ToggleButton x:Name="SearchAll" Grid.Column="3" Content="All" AutomationProperties.Name="Search all local non-secret content" ToolTipService.ToolTip="Search all local content"/>
-  </Grid>
-  <Grid Grid.Row="3">
-   <ListView x:Name="Items" SelectionMode="Single">
-    <ListView.ItemTemplate><DataTemplate><Border Padding="12,9" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
-      <TextBlock Text="{Binding}" TextWrapping="WrapWholeWords" MaxLines="3" TextTrimming="CharacterEllipsis" TextReadingOrder="DetectFromContent"/>
-    </Border></DataTemplate></ListView.ItemTemplate>
-    <ListView.ItemContainerStyle><Style TargetType="ListViewItem"><Setter Property="HorizontalContentAlignment" Value="Stretch"/><Setter Property="Margin" Value="0,0,0,4"/></Style></ListView.ItemContainerStyle>
-   </ListView>
-   <TextBlock x:Name="EmptyState" Text="No items. Copy something or change the search." TextWrapping="Wrap" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" IsHitTestVisible="False"/>
-  </Grid>
-  <Grid Grid.Row="4" RowSpacing="6" ColumnSpacing="10"><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-   <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center"><Image x:Name="ImagePreview" Width="72" Height="54" Stretch="Uniform" Visibility="Collapsed" AutomationProperties.Name="Selected image preview"/><TextBlock x:Name="Status" VerticalAlignment="Center" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/></StackPanel>
-   <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center"><Button Content="More" AutomationProperties.Name="More actions"><Button.Flyout><MenuFlyout>
-    <MenuFlyoutItem x:Name="CopyButton" Text="Copy"/><MenuFlyoutItem x:Name="CopyArtwork" Text="Copy as image" Visibility="Collapsed"/><MenuFlyoutItem x:Name="MediaPreview" Text="Load preview" Visibility="Collapsed"/><MenuFlyoutItem x:Name="MediaSource" Text="Source and license" Visibility="Collapsed"/>
-    <MenuFlyoutItem x:Name="PinButton" Text="Pin"/>
-    <MenuFlyoutItem x:Name="SavePromptButton" Text="Save as prompt"/>
-    <MenuFlyoutItem x:Name="DeleteButton" Text="Delete"/>
-   </MenuFlyout></Button.Flyout></Button><Button x:Name="PasteButton" Content="Paste" Style="{StaticResource AccentButtonStyle}"/></StackPanel>
-   <TextBlock Grid.Row="1" Grid.ColumnSpan="2" Text="Enter: paste  •  Shift+Enter: plain text  •  Ctrl+Enter: copy  •  Ctrl+P: pin" FontSize="12" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
-  </Grid>
- </Grid>
+<Window
+    x:Class="RePastePreview.MainWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <Grid x:Name="Root" Background="{ThemeResource ApplicationPageBackgroundThemeBrush}" Padding="12" RowSpacing="8">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <Grid ColumnSpacing="8">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <TextBlock Text="RePaste" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center"/>
+            <Button x:Name="ManageButton" Grid.Column="1" AutomationProperties.Name="Open management" ToolTipService.ToolTip="Manage prompts and settings">
+                <StackPanel Orientation="Horizontal" Spacing="6">
+                    <FontIcon Glyph="&#xE8B7;" FontSize="14"/>
+                    <TextBlock Text="Manage"/>
+                </StackPanel>
+            </Button>
+        </Grid>
+
+        <Grid Grid.Row="1" ColumnSpacing="6">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <FontIcon Glyph="&#xE721;" FontSize="16" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" AutomationProperties.AccessibilityView="Raw"/>
+            <TextBox x:Name="Search" Grid.Column="1" PlaceholderText="Search clipboard" MaxLength="256" AutomationProperties.Name="Search" TextReadingOrder="DetectFromContent"/>
+            <ComboBox x:Name="EmojiSource" Grid.Column="2" Visibility="Collapsed" SelectedIndex="0" AutomationProperties.Name="Emoji source">
+                <ComboBoxItem Content="Windows"/>
+                <ComboBoxItem Content="Twemoji"/>
+            </ComboBox>
+            <Button x:Name="OnlineSearch" Grid.Column="3" Content="Search" Visibility="Collapsed" AutomationProperties.Name="Search GIFs online"/>
+            <ToggleButton x:Name="SearchAll" Grid.Column="4" Content="All" AutomationProperties.Name="Search all local non-secret content" ToolTipService.ToolTip="Search all local content"/>
+        </Grid>
+
+        <ScrollViewer Grid.Row="2" HorizontalScrollMode="Enabled" HorizontalScrollBarVisibility="Auto" VerticalScrollMode="Disabled" VerticalScrollBarVisibility="Disabled">
+            <StackPanel x:Name="TabStrip" Orientation="Horizontal" Spacing="4" Padding="0,0,0,4">
+                <ToggleButton x:Name="ClipboardTab" Content="Clipboard" IsChecked="True"/>
+                <ToggleButton x:Name="PinnedTab" Content="Pinned"/>
+                <ToggleButton x:Name="PromptsTab" Content="AI Prompts"/>
+                <Button x:Name="SecretsButton" Content="Secrets"/>
+                <ToggleButton x:Name="RecentTab" Content="Recent"/>
+                <ToggleButton x:Name="EmojiTab" Content="Emoji"/>
+                <ToggleButton x:Name="GifTab" Content="GIF"/>
+                <ToggleButton x:Name="KaomojiTab" Content="Kaomoji"/>
+                <ToggleButton x:Name="SymbolsTab" Content="Symbols"/>
+            </StackPanel>
+        </ScrollViewer>
+
+        <Border Grid.Row="3" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="8" Padding="4">
+            <Grid>
+                <ListView x:Name="Items" SelectionMode="Single">
+                    <ListView.ItemTemplate>
+                        <DataTemplate>
+                            <TextBlock Padding="4,6" Text="{Binding}" TextWrapping="WrapWholeWords"
+                                       MaxLines="3" TextTrimming="CharacterEllipsis" TextReadingOrder="DetectFromContent"/>
+                        </DataTemplate>
+                    </ListView.ItemTemplate>
+                    <ListView.ItemContainerStyle>
+                        <Style TargetType="ListViewItem">
+                            <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                            <Setter Property="Margin" Value="0,1"/>
+                            <Setter Property="MinHeight" Value="44"/>
+                        </Style>
+                    </ListView.ItemContainerStyle>
+                </ListView>
+                <TextBlock x:Name="EmptyState" Text="No items. Copy something or change the search." TextWrapping="Wrap"
+                           TextAlignment="Center" Margin="16" HorizontalAlignment="Center" VerticalAlignment="Center"
+                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" IsHitTestVisible="False"/>
+            </Grid>
+        </Border>
+
+        <Grid Grid.Row="4" RowSpacing="6" ColumnSpacing="8">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+            </Grid.RowDefinitions>
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <Grid ColumnSpacing="8" VerticalAlignment="Center">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                <Image x:Name="ImagePreview" Width="72" Height="54" Stretch="Uniform" Visibility="Collapsed" AutomationProperties.Name="Selected image preview"/>
+                <TextBlock x:Name="Status" Grid.Column="1" VerticalAlignment="Center" TextWrapping="Wrap"
+                           FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+            </Grid>
+            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                <Button AutomationProperties.Name="More actions" ToolTipService.ToolTip="More actions">
+                    <FontIcon Glyph="&#xE712;" FontSize="16"/>
+                    <Button.Flyout>
+                        <MenuFlyout>
+                            <MenuFlyoutItem x:Name="CopyButton" Text="Copy"/>
+                            <MenuFlyoutItem x:Name="CopyArtwork" Text="Copy as image" Visibility="Collapsed"/>
+                            <MenuFlyoutItem x:Name="MediaPreview" Text="Load preview" Visibility="Collapsed"/>
+                            <MenuFlyoutItem x:Name="MediaSource" Text="Source and license" Visibility="Collapsed"/>
+                            <MenuFlyoutSeparator/>
+                            <MenuFlyoutItem x:Name="PinButton" Text="Pin"/>
+                            <MenuFlyoutItem x:Name="SavePromptButton" Text="Save as prompt"/>
+                            <MenuFlyoutItem x:Name="DeleteButton" Text="Delete"/>
+                        </MenuFlyout>
+                    </Button.Flyout>
+                </Button>
+                <Button x:Name="PasteButton" Content="Paste" Style="{StaticResource AccentButtonStyle}" MinWidth="76"/>
+            </StackPanel>
+            <TextBlock Grid.Row="1" Grid.ColumnSpan="2" Text="↑ ↓ Select   ·   Enter Paste   ·   Alt+1–9 Quick paste   ·   Ctrl+Enter Copy"
+                       FontSize="12" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+        </Grid>
+    </Grid>
 </Window>
