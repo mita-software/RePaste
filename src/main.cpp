@@ -1058,29 +1058,32 @@ bool restore_and_exit(const backup::Archive& archive,const backup::Prepared& pre
 bool paste(bool copy_only, bool plain) { return !shutting_down&&::use_selection(copy_only,plain); }
 // Emoji is typed as Unicode, not pasted from a replacement clipboard.
 bool insert_unicode(const std::wstring& text){
-    if(shutting_down||session_locked||text.empty()||text.size()>64||GetForegroundWindow()!=ui_hwnd())return false;
+    if(shutting_down||session_locked||text.empty()||text.size()>64)return false;
+    const auto fail=[](const wchar_t* message){notify(message);return false;};
+    if(GetForegroundWindow()!=ui_hwnd())return fail(L"Emoji not inserted: RePaste is not the active window.");
     const HWND destination=target,focus=target_focus;
     const DWORD thread=target_thread,process=target_pid;
     DWORD pid{};
     if(!destination||!focus||!IsWindow(destination)||!IsWindow(focus)||process==GetCurrentProcessId()||
-        GetWindowThreadProcessId(destination,&pid)!=thread||pid!=process||GetWindowThreadProcessId(focus,nullptr)!=thread)return false;
-    for(int key:{VK_CONTROL,VK_SHIFT,VK_MENU,VK_LWIN,VK_RWIN})if(GetAsyncKeyState(key)&0x8000)return false;
+        GetWindowThreadProcessId(destination,&pid)!=thread||pid!=process||GetWindowThreadProcessId(focus,nullptr)!=thread)return fail(L"Emoji not inserted: original input target unavailable.");
+    for(int key:{VK_CONTROL,VK_SHIFT,VK_MENU,VK_LWIN,VK_RWIN})if(GetAsyncKeyState(key)&0x8000)return fail(L"Emoji not inserted: a modifier key is still pressed.");
     const BOOL activated=SetForegroundWindow(destination);
     if(ui_visible())hide();
     DWORD_PTR ignored{};
-    if(!activated||!SendMessageTimeoutW(destination,WM_NULL,0,0,SMTO_ABORTIFHUNG|SMTO_BLOCK|SMTO_ERRORONEXIT,150,&ignored))return false;
+    if(!activated||!SendMessageTimeoutW(destination,WM_NULL,0,0,SMTO_ABORTIFHUNG|SMTO_BLOCK|SMTO_ERRORONEXIT,150,&ignored))return fail(L"Emoji not inserted: could not activate original window.");
     GUITHREADINFO gui{};gui.cbSize=sizeof(gui);
     if(GetForegroundWindow()!=destination||GetWindowThreadProcessId(destination,&pid)!=thread||pid!=process||
-        !GetGUIThreadInfo(thread,&gui)||gui.hwndFocus!=focus)return false;
-    for(int key:{VK_CONTROL,VK_SHIFT,VK_MENU,VK_LWIN,VK_RWIN})if(GetAsyncKeyState(key)&0x8000)return false;
+        !GetGUIThreadInfo(thread,&gui)||gui.hwndFocus!=focus)return fail(L"Emoji not inserted: original input focus was not restored.");
+    for(int key:{VK_CONTROL,VK_SHIFT,VK_MENU,VK_LWIN,VK_RWIN})if(GetAsyncKeyState(key)&0x8000)return fail(L"Emoji not inserted: a modifier key is still pressed.");
     std::vector<INPUT> input(text.size()*2);
     for(size_t i=0;i<text.size();++i){
         auto& press=input[i*2];press.type=INPUT_KEYBOARD;press.ki.wScan=static_cast<WORD>(text[i]);press.ki.dwFlags=KEYEVENTF_UNICODE;
         auto& release=input[i*2+1];release=press;release.ki.dwFlags|=KEYEVENTF_KEYUP;
     }
-    if(GetForegroundWindow()!=destination)return false;
+    if(GetForegroundWindow()!=destination)return fail(L"Emoji not inserted: destination changed.");
     const UINT count=static_cast<UINT>(input.size());
-    return SendInput(count,input.data(),sizeof(INPUT))==count;
+    if(SendInput(count,input.data(),sizeof(INPUT))!=count)return fail(L"Emoji input was not accepted by Windows.");
+    return true;
 }
 bool paste_text(const std::wstring& text,bool copy_only) {
     if(shutting_down||text.empty()||text.size()>max_item_bytes/sizeof(wchar_t))return false;
