@@ -260,12 +260,12 @@ void MainWindow::render_prompts(uint64_t preferred) {
     loading_=false;selection_changed();
 }
 void MainWindow::reveal_active_tab(){
-    ToggleButton tabs[]{ClipboardTab(),PinnedTab(),PromptsTab(),RecentTab(),EmojiTab(),KaomojiTab(),SymbolsTab(),GifTab()};
+    Primitives::ToggleButton tabs[]{ClipboardTab(),PinnedTab(),PromptsTab(),RecentTab(),EmojiTab(),KaomojiTab(),SymbolsTab(),GifTab()};
     if(section_>=0&&section_<8&&preferences_.visible(static_cast<unsigned>(section_)))
         tabs[section_].StartBringIntoView();
 }
 void MainWindow::sync_tabs(){
-    ToggleButton tabs[]{ClipboardTab(),PinnedTab(),PromptsTab(),RecentTab(),EmojiTab(),KaomojiTab(),SymbolsTab(),GifTab()};
+    Primitives::ToggleButton tabs[]{ClipboardTab(),PinnedTab(),PromptsTab(),RecentTab(),EmojiTab(),KaomojiTab(),SymbolsTab(),GifTab()};
     for(int i=0;i<8;++i)tabs[i].IsChecked(box_value(i==section_).as<Windows::Foundation::IReference<bool>>());
     const wchar_t* hints[]{L"Search clipboard",L"Search pinned items",L"Search prompts",L"Search recent items",L"Search emoji",L"Search kaomoji",L"Search symbols",L"Search public-domain GIFs"};
     Search().PlaceholderText(search_all_?L"Search all local content":hints[section_]);
