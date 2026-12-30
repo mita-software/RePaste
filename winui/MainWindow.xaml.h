@@ -23,6 +23,7 @@ struct MainWindow : MainWindowT<MainWindow>, repaste::frontend::PanelView {
     void exit_app() override;
     void secure_lock() override;
     void open_settings() override;
+    void open_prompts() override;
     bool prepare_open(int requested_section) override;
     void open_secret_panel(HWND window,HWND focus,DWORD thread,DWORD pid) override;
     void initialize_preferences();
