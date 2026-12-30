@@ -4,6 +4,7 @@
 #include "MainWindow.g.cpp"
 #endif
 #include <microsoft.ui.xaml.window.h>
+#include <winrt/Microsoft.UI.Xaml.Automation.h>
 #include <shellapi.h>
 #include <algorithm>
 #include <cstring>
