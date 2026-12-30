@@ -156,4 +156,35 @@ inline std::unique_ptr<HistoryData> prepare_history_replacement(
             if(!item.pinned||!append(item))return {};
     return next;
 }
+
+// Local ciphertext candidates for the restore transaction. Empty buffers mean
+// untouched stores. History and pins share one physical file. No live writes.
+struct StagedFiles {
+    Bytes history_file,prompt_file,vault_file;
+};
+inline bool protect_local(SecretBytes& plain,const wchar_t* description,Bytes& result){
+    DATA_BLOB in{static_cast<DWORD>(plain.size()),plain.data()},out{};
+    if(!CryptProtectData(&in,description,nullptr,nullptr,nullptr,CRYPTPROTECT_UI_FORBIDDEN,&out))return false;
+    struct Release { DATA_BLOB& blob; ~Release(){LocalFree(blob.pbData);} } release{out};
+    Bytes next(out.pbData,out.pbData+out.cbData);result.swap(next);return true;
+}
+inline std::unique_ptr<StagedFiles> stage_files(const Archive& archive,const Prepared& prepared,
+    const std::vector<Item>& current,const VaultStore* vault){
+    auto staged=std::make_unique<StagedFiles>();
+    if(archive.has(history)||archive.has(pinned)){
+        auto replacement=prepare_history_replacement(archive,prepared,current);
+        if(!replacement)return {};
+        SecretBytes plain;
+        auto encoded=HistoryStore::export_records(replacement->items);plain.swap(encoded);
+        if(!protect_local(plain,L"RePaste history",staged->history_file))return {};
+    }
+    if(archive.has(prompts)){
+        SecretBytes plain;
+        if(!PromptStore::export_records(prepared.prompt_items,prepared.categories,plain)||
+            !protect_local(plain,L"RePaste prompts",staged->prompt_file))return {};
+    }
+    if(archive.has(secrets)&&(!vault||!vault->stage_restore_file(prepared.secret_items,
+        prepared.vault_mode,prepared.vault_timeout,staged->vault_file)))return {};
+    return staged;
+}
 }
