@@ -204,6 +204,9 @@
 
         <Grid x:Name="ResultsRow" Grid.Row="3">
             <ListView x:Name="Items" SelectionMode="Single" Padding="0" ScrollViewer.VerticalScrollBarVisibility="Auto" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                <ListView.ItemsPanel>
+                    <ItemsPanelTemplate><ItemsStackPanel Orientation="Vertical"/></ItemsPanelTemplate>
+                </ListView.ItemsPanel>
                 <ListView.ItemTemplate>
                     <DataTemplate>
                         <Grid Height="84">
