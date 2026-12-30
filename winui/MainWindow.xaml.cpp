@@ -23,6 +23,12 @@ static bool matches_prompt(const repaste::Prompt& p,const std::wstring& q) {
         std::any_of(p.attachments.begin(),p.attachments.end(),[&](const auto& a){return repaste::matches(a.name,q);});
 }
 
+// Result numbers match the existing Alt+1–9 selection order exactly.
+static hstring quick_result_label(size_t index,const std::wstring& text){
+    if(index>=9)return hstring(text);
+    return hstring(std::to_wstring(index+1)+L"   "+text);
+}
+
 MainWindow::MainWindow() {
     InitializeComponent();
     Title(L"RePaste");
@@ -34,14 +40,19 @@ MainWindow::MainWindow() {
     Search().TextChanged([this](auto const&,auto const&){numbered_id_=0;if (!loading_ && shown_ && (search_all_||section_!=7)) core::refresh_view();});
     Search().TextCompositionStarted([this](auto const&,auto const&){composing_=true; plain_id_=0; numbered_id_=0;});
     Search().TextCompositionEnded([this](auto const&,auto const&){composing_=false;});
-    ClipboardTab().Checked([this](auto const&,auto const&){if (!loading_) select_section(0);});
-    PinnedTab().Checked([this](auto const&,auto const&){if (!loading_) select_section(1);});
-    PromptsTab().Checked([this](auto const&,auto const&){if (!loading_) select_section(2);});
-    RecentTab().Checked([this](auto const&,auto const&){if(!loading_)select_section(3);});
-    EmojiTab().Checked([this](auto const&,auto const&){if(!loading_)select_section(4);});
-    KaomojiTab().Checked([this](auto const&,auto const&){if(!loading_)select_section(5);});
-    SymbolsTab().Checked([this](auto const&,auto const&){if(!loading_)select_section(6);});
-    GifTab().Checked([this](auto const&,auto const&){if(!loading_)select_section(7);});
+    const auto choose_tab=[this](int section){
+        if(loading_)return;
+        if(section_==section&&!search_all_){sync_tabs();return;}
+        select_section(section);
+    };
+    ClipboardTab().Click([choose_tab](auto const&,auto const&){choose_tab(0);});
+    PinnedTab().Click([choose_tab](auto const&,auto const&){choose_tab(1);});
+    PromptsTab().Click([choose_tab](auto const&,auto const&){choose_tab(2);});
+    RecentTab().Click([choose_tab](auto const&,auto const&){choose_tab(3);});
+    EmojiTab().Click([choose_tab](auto const&,auto const&){choose_tab(4);});
+    KaomojiTab().Click([choose_tab](auto const&,auto const&){choose_tab(5);});
+    SymbolsTab().Click([choose_tab](auto const&,auto const&){choose_tab(6);});
+    GifTab().Click([choose_tab](auto const&,auto const&){choose_tab(7);});
     OnlineSearch().Click([this](auto const&,auto const&){search_online();});
     SearchAll().Checked([this](auto const&,auto const&){if(!loading_)set_search_all(true);});
     SearchAll().Unchecked([this](auto const&,auto const&){if(!loading_)set_search_all(false);});
@@ -56,16 +67,6 @@ MainWindow::MainWindow() {
     ManageButton().Click([this](auto const&,auto const&){open_manager();});
     SecretsButton().Click([this](auto const&,auto const&){show_secrets();});
     SavePromptButton().Click([this](auto const&,auto const&){auto text=core::selected_clipboard_text(selection());if(!text.empty())open_manager(std::move(text));});
-    Theme().SelectionChanged([this](auto const&,auto const&){
-        if(preference_loading_)return;
-        const auto i=Theme().SelectedIndex();if(i<0||i>2)return;
-        auto next=preferences_;next.theme=static_cast<DWORD>(i);
-        if(!repaste::save_ui_preferences(next)){preference_loading_=true;Theme().SelectedIndex(preferences_.theme);preference_loading_=false;Status().Text(L"Could not save preferences.");return;}preferences_=next;
-        Root().RequestedTheme(i==1?ElementTheme::Light:i==2?ElementTheme::Dark:ElementTheme::Default);
-        if(manager_root_)manager_root_.RequestedTheme(Root().RequestedTheme());
-        if(settings_root_)settings_root_.RequestedTheme(Root().RequestedTheme());
-        vault_.theme(Root().RequestedTheme());
-    });
     PinButton().Click([this](auto const&,auto const&){if(is_clipboard_selection())core::pin();});
     DeleteButton().Click([this](auto const&,auto const&){if(is_clipboard_selection())core::remove();});
     CopyButton().Click([this](auto const&,auto const&){transfer(true);});
@@ -111,7 +112,7 @@ void MainWindow::render(const std::vector<repaste::Item>& history,bool pinned,ui
         if(item.text.size()>240)label+=L"\u2026";
         if(item.text.empty())label+=std::to_wstring((item.bytes()+1023)/1024)+L" KiB";
         if(item.id==preferred)selected=static_cast<int>(visible_.size());
-        visible_.push_back(item.id);pins_.push_back(item.pinned);kinds_.push_back(repaste::RecentKind::clipboard);list.Append(box_value(hstring(label)));
+        visible_.push_back(item.id);pins_.push_back(item.pinned);kinds_.push_back(repaste::RecentKind::clipboard);list.Append(box_value(quick_result_label(visible_.size()-1,label)));
     }
     if(!visible_.empty())Items().SelectedIndex(selected);
     EmptyState().Text(L"No items. Copy something or change the search.");
@@ -125,6 +126,7 @@ void MainWindow::clear_query() {
 void MainWindow::activate_panel() {
     shown_=true;Activate();SetForegroundWindow(hwnd_);
     Search().Focus(FocusState::Programmatic);
+    reveal_active_tab();
     thumbnail_ready();
 }
 void MainWindow::hide_panel() {
@@ -232,6 +234,7 @@ void MainWindow::select_section(int section) {
     else if(prompt_section_){clear_query();render_prompts();}
     else core::section(section==1);
     Search().Focus(FocusState::Programmatic);
+    reveal_active_tab();
 }
 void MainWindow::render_prompts(uint64_t preferred) {
     if(loading_)return;
@@ -247,7 +250,7 @@ void MainWindow::render_prompts(uint64_t preferred) {
         if(!p.attachments.empty())label+=L"  |  "+std::to_wstring(p.attachments.size())+L" files";
         label+=L"\n"+p.text.substr(0,160);
         if(p.id==preferred)selected=static_cast<int>(visible_.size());
-        visible_.push_back(p.id);pins_.push_back(false);kinds_.push_back(repaste::RecentKind::prompt);list.Append(box_value(hstring(label)));
+        visible_.push_back(p.id);pins_.push_back(false);kinds_.push_back(repaste::RecentKind::prompt);list.Append(box_value(quick_result_label(visible_.size()-1,label)));
     }
     if(!visible_.empty())Items().SelectedIndex(selected);
     EmptyState().Text(ok?L"No prompts. Use Manage to create one.":L"Encrypted prompts unavailable. Existing data preserved.");
@@ -255,11 +258,17 @@ void MainWindow::render_prompts(uint64_t preferred) {
     Status().Text(hstring(std::to_wstring(visible_.size())+L" prompts"));
     loading_=false;selection_changed();
 }
+void MainWindow::reveal_active_tab(){
+    ToggleButton tabs[]{ClipboardTab(),PinnedTab(),PromptsTab(),RecentTab(),EmojiTab(),KaomojiTab(),SymbolsTab(),GifTab()};
+    if(section_>=0&&section_<8&&preferences_.visible(static_cast<unsigned>(section_)))
+        tabs[section_].StartBringIntoView();
+}
 void MainWindow::sync_tabs(){
-    RadioButton tabs[]{ClipboardTab(),PinnedTab(),PromptsTab(),RecentTab(),EmojiTab(),KaomojiTab(),SymbolsTab(),GifTab()};
+    ToggleButton tabs[]{ClipboardTab(),PinnedTab(),PromptsTab(),RecentTab(),EmojiTab(),KaomojiTab(),SymbolsTab(),GifTab()};
     for(int i=0;i<8;++i)tabs[i].IsChecked(box_value(i==section_).as<Windows::Foundation::IReference<bool>>());
     const wchar_t* hints[]{L"Search clipboard",L"Search pinned items",L"Search prompts",L"Search recent items",L"Search emoji",L"Search kaomoji",L"Search symbols",L"Search public-domain GIFs"};
     Search().PlaceholderText(search_all_?L"Search all local content":hints[section_]);
+    Automation::AutomationProperties::SetName(Search(),Search().PlaceholderText());
     EmojiSource().Visibility(!search_all_&&section_==4?Visibility::Visible:Visibility::Collapsed);
     OnlineSearch().Visibility(!search_all_&&section_==7?Visibility::Visible:Visibility::Collapsed);
 }
@@ -270,7 +279,7 @@ void MainWindow::render_extra(){
     const std::wstring q=Search().Text().c_str();
     using repaste::RecentKind;
     auto add=[&](RecentKind kind,uint64_t id,bool pinned,const std::wstring& label){
-        visible_.push_back(id);pins_.push_back(pinned);kinds_.push_back(kind);list.Append(box_value(hstring(label)));
+        visible_.push_back(id);pins_.push_back(pinned);kinds_.push_back(kind);list.Append(box_value(quick_result_label(visible_.size()-1,label)));
     };
     auto add_character=[&](const repaste::LocalCharacter& ch){
         if(repaste::matches(ch.value,q)||repaste::matches(ch.name,q)||repaste::matches(ch.category,q))
@@ -320,7 +329,7 @@ void MainWindow::render_all(){
     int selected=0;
     auto add=[&](RecentKind kind,uint64_t id,bool pinned,const std::wstring& label){
         if(kind==old_kind&&id==old_id)selected=static_cast<int>(visible_.size());
-        visible_.push_back(id);pins_.push_back(pinned);kinds_.push_back(kind);list.Append(box_value(hstring(label)));
+        visible_.push_back(id);pins_.push_back(pinned);kinds_.push_back(kind);list.Append(box_value(quick_result_label(visible_.size()-1,label)));
     };
     // Only canonical local sources. Never inspect the vault, recent references or online results.
     bool prompts_available=true;
@@ -376,7 +385,7 @@ void MainWindow::render_gifs(){
     const auto previous=row_id();
     loading_=true;sync_tabs();auto list=Items().Items();list.Clear();visible_.clear();pins_.clear();kinds_.clear();
     for(size_t i=0;i<gifs_.size();++i){
-        list.Append(box_value(hstring(gifs_[i].title)));visible_.push_back(i+1);pins_.push_back(false);kinds_.push_back(repaste::RecentKind{});
+        list.Append(box_value(quick_result_label(i,gifs_[i].title)));visible_.push_back(i+1);pins_.push_back(false);kinds_.push_back(repaste::RecentKind{});
     }
     if(!gifs_.empty())Items().SelectedIndex(previous&&previous<=gifs_.size()?static_cast<int>(previous-1):0);
     EmptyState().Text(L"Search Wikimedia Commons. Only public-domain and CC0 GIFs are shown.");
@@ -448,7 +457,7 @@ void MainWindow::initialize_preferences(){
 }
 void MainWindow::apply_preferences(){
     preference_loading_=true;
-    Theme().SelectedIndex(preferences_.theme);EmojiSource().SelectedIndex(preferences_.emoji);
+    EmojiSource().SelectedIndex(preferences_.emoji);
     const auto theme=preferences_.theme==1?ElementTheme::Light:preferences_.theme==2?ElementTheme::Dark:ElementTheme::Default;
     Root().RequestedTheme(theme);vault_.theme(theme);
     if(manager_root_)manager_root_.RequestedTheme(theme);
