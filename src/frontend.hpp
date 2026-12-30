@@ -7,6 +7,7 @@
 #include "thumbnail.hpp"
 #include "settings.hpp"
 
+namespace repaste::backup { struct Archive; struct Prepared; }
 namespace repaste::frontend {
 // All frontend operations run on the existing UI/message-pump thread.
 struct PanelView {
@@ -37,6 +38,8 @@ struct Shortcuts {bool winv{},emoji{};UINT prompts{},secrets{};};
 bool apply_shortcuts(const Shortcuts& next);
 bool startup_enabled();
 bool set_startup(bool enabled);
+// Returns false only if preflight rejects the restore before shutdown.
+bool restore_and_exit(const backup::Archive& archive,const backup::Prepared& prepared,std::vector<BYTE> vault_file);
 bool paste(bool copy_only = false, bool plain = false);
 bool paste_text(const std::wstring& text, bool copy_only);
 bool paste_media(const std::vector<BYTE>& png,const std::vector<BYTE>& gif,bool copy_only);
