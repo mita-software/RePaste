@@ -915,31 +915,94 @@ void MainWindow::open_settings(){
 }
 void MainWindow::settings_page(){
     auto draft=std::make_shared<repaste::UiPreferences>(preferences_);
-    auto clip=core::clipboard_settings();
-    auto root=Grid();root.Padding(Thickness{20,20,20,20});root.RowSpacing(10);root.RequestedTheme(Root().RequestedTheme());
-    RowDefinition top;top.Height(GridLength{1,GridUnitType::Auto});root.RowDefinitions().Append(top);
-    RowDefinition middle;middle.Height(GridLength{1,GridUnitType::Star});root.RowDefinitions().Append(middle);
-    RowDefinition bottom;bottom.Height(GridLength{1,GridUnitType::Auto});root.RowDefinitions().Append(bottom);
-    StackPanel heading;heading.Orientation(Orientation::Horizontal);heading.Spacing(12);
-    Button back;back.Content(box_value(L"AI Prompts"));heading.Children().Append(back);
-    TextBlock title;title.Text(L"Settings");title.FontSize(24);heading.Children().Append(title);root.Children().Append(heading);
-    StackPanel page;page.Spacing(12);
-    auto label=[&](const wchar_t* value){TextBlock t;t.Text(value);t.FontSize(18);page.Children().Append(t);};
-    auto combo=[&](const wchar_t* caption,std::initializer_list<const wchar_t*> options,int selected){
-        ComboBox box;box.Header(box_value(caption));for(auto value:options)box.Items().Append(box_value(value));
-        box.SelectedIndex(selected);page.Children().Append(box);return box;
+    const auto clip=core::clipboard_settings();
+    const auto resources=Root().Resources();
+    const auto card_style=resources.Lookup(box_value(L"SettingsCard")).as<Style>();
+    const auto description_style=resources.Lookup(box_value(L"SettingsDescription")).as<Style>();
+    Grid root;root.RequestedTheme(Root().RequestedTheme());
+    RowDefinition nav_row;nav_row.Height(GridLength{1,GridUnitType::Star});root.RowDefinitions().Append(nav_row);
+    NavigationView nav;nav.PaneDisplayMode(NavigationViewPaneDisplayMode::Auto);
+    nav.OpenPaneLength(208);nav.CompactPaneLength(48);nav.ExpandedModeThresholdWidth(760);nav.CompactModeThresholdWidth(600);
+    nav.IsSettingsVisible(false);nav.IsBackButtonVisible(NavigationViewBackButtonVisible::Collapsed);
+    TextBlock pane_title;pane_title.Text(L"Settings");pane_title.FontSize(20);
+    pane_title.FontWeight(Windows::UI::Text::FontWeights::SemiBold());pane_title.Margin(Thickness{12,0,0,0});
+    nav.PaneHeader(pane_title);
+    Button back;back.Content(box_value(L"AI Prompts"));back.HorizontalAlignment(HorizontalAlignment::Stretch);
+    back.Margin(Thickness{8,8,8,12});Automation::AutomationProperties::SetName(back,L"Open AI Prompts");
+    nav.PaneFooter(back);
+    constexpr const wchar_t* names[]{L"Appearance",L"Quick Panel",L"Clipboard",L"Shortcuts & startup",L"Backup & restore"};
+    constexpr const wchar_t* glyphs[]{L"\uE790",L"\uE8A9",L"\uE77F",L"\uE765",L"\uE74E"};
+    constexpr const wchar_t* descriptions[]{
+        L"Choose how RePaste looks and which emoji artwork it displays.",
+        L"Choose the default tab, visible tabs and their order.",
+        L"Control history limits, previews and applications excluded from capture.",
+        L"Configure keyboard shortcuts and Windows sign-in behavior.",
+        L"Protect and transfer your saved RePaste data."
     };
-    auto number=[&](const wchar_t* caption,UINT value){
-        NumberBox box;box.Header(box_value(caption));box.Value(value);box.SpinButtonPlacementMode(NumberBoxSpinButtonPlacementMode::Inline);
-        page.Children().Append(box);return box;
+    std::array<StackPanel,5> pages;
+    std::array<NavigationViewItem,5> nav_items;
+    StackPanel page_host;
+    for(size_t i=0;i<pages.size();++i){
+        auto item=nav_items[i];item.Content(box_value(names[i]));
+        FontIcon icon;icon.FontFamily(Media::FontFamily(L"Segoe Fluent Icons"));icon.Glyph(glyphs[i]);item.Icon(icon);
+        nav.MenuItems().Append(item);
+        auto page=pages[i];page.Spacing(8);page.MaxWidth(760);
+        page.HorizontalAlignment(HorizontalAlignment::Stretch);
+        TextBlock title;title.Text(names[i]);title.FontSize(28);
+        title.FontWeight(Windows::UI::Text::FontWeights::SemiBold());page.Children().Append(title);
+        TextBlock description;description.Style(description_style);description.Text(descriptions[i]);description.Margin(Thickness{0,0,0,12});
+        page.Children().Append(description);
+        page.Visibility(i==0?Visibility::Visible:Visibility::Collapsed);page_host.Children().Append(page);
+    }
+    auto note=[&](StackPanel const& page,const wchar_t* value){
+        TextBlock t;t.Style(description_style);t.Text(value);page.Children().Append(t);
     };
-    label(L"Appearance");
-    auto theme=combo(L"Theme",{L"System",L"Light",L"Dark"},draft->theme);
-    auto emoji=combo(L"Emoji package",{L"Windows Emoji",L"Twemoji"},draft->emoji);
-    label(L"Quick Panel");
-    TextBlock hint;hint.Text(L"Choose visible sections and their order. The default section must remain visible.");hint.TextWrapping(TextWrapping::Wrap);page.Children().Append(hint);
-    ListView list;list.MaxHeight(300);list.SelectionMode(ListViewSelectionMode::Single);page.Children().Append(list);
-    ComboBox default_box;default_box.Header(box_value(L"Default section"));page.Children().Append(default_box);
+    auto heading=[&](StackPanel const& page,const wchar_t* value){
+        TextBlock t;t.Text(value);t.FontSize(16);t.FontWeight(Windows::UI::Text::FontWeights::SemiBold());
+        t.Margin(Thickness{0,8,0,0});page.Children().Append(t);
+    };
+    auto card=[&](StackPanel const& page,const wchar_t* title,const wchar_t* detail,UIElement const& control){
+        Border border;border.Style(card_style);
+        Grid row;row.ColumnSpacing(16);
+        ColumnDefinition label;label.Width(GridLength{1,GridUnitType::Star});row.ColumnDefinitions().Append(label);
+        ColumnDefinition field;field.Width(GridLength{1,GridUnitType::Auto});row.ColumnDefinitions().Append(field);
+        StackPanel text;text.Spacing(4);text.VerticalAlignment(VerticalAlignment::Center);
+        TextBlock name;name.Text(title);name.FontWeight(Windows::UI::Text::FontWeights::SemiBold());
+        name.TextWrapping(TextWrapping::Wrap);text.Children().Append(name);
+        if(*detail){TextBlock description;description.Style(description_style);description.Text(detail);text.Children().Append(description);}
+        row.Children().Append(text);
+        if(auto element=control.try_as<FrameworkElement>()){
+            element.VerticalAlignment(VerticalAlignment::Center);element.MaxWidth(220);
+            Automation::AutomationProperties::SetName(element,title);
+        }
+        Grid::SetColumn(control,1);row.Children().Append(control);
+        border.Child(row);page.Children().Append(border);
+    };
+    auto block=[&](StackPanel const& page){
+        Border border;border.Style(card_style);StackPanel panel;panel.Spacing(8);border.Child(panel);page.Children().Append(border);return panel;
+    };
+    auto combo=[&](StackPanel const& page,const wchar_t* title,const wchar_t* detail,std::initializer_list<const wchar_t*> options,int selected){
+        ComboBox box;box.Width(168);for(auto value:options)box.Items().Append(box_value(value));
+        box.SelectedIndex(selected);card(page,title,detail,box);return box;
+    };
+    auto number=[&](StackPanel const& page,const wchar_t* title,const wchar_t* detail,UINT value){
+        NumberBox box;box.Width(136);box.Value(value);box.SpinButtonPlacementMode(NumberBoxSpinButtonPlacementMode::Inline);
+        card(page,title,detail,box);return box;
+    };
+    auto toggle_card=[&](StackPanel const& page,const wchar_t* title,const wchar_t* detail,bool enabled){
+        ToggleSwitch toggle;toggle.IsOn(enabled);card(page,title,detail,toggle);return toggle;
+    };
+    auto theme=combo(pages[0],L"App theme",L"Follow Windows, or choose light or dark appearance.",{L"System",L"Light",L"Dark"},draft->theme);
+    auto emoji=combo(pages[0],L"Emoji package",L"Artwork shown in the Emoji panel.",{L"Windows Emoji",L"Twemoji"},draft->emoji);
+
+    // Keep the same draft and controls alive while navigating between pages.
+    ComboBox default_box;default_box.Width(168);
+    card(pages[1],L"Default tab",L"Section shown when the Quick Panel opens.",default_box);
+    heading(pages[1],L"Visible tabs and order");
+    auto layout=block(pages[1]);
+    note(layout,L"Select a tab to show, hide or reorder it. At least one regular tab must remain visible.");
+    ListView list;list.SelectionMode(ListViewSelectionMode::Single);list.Padding(Thickness{0,0,0,0});
+    Automation::AutomationProperties::SetName(list,L"Quick Panel tabs");layout.Children().Append(list);
     auto refresh=[draft,list,default_box](){
         const int previous=list.SelectedIndex();list.Items().Clear();default_box.Items().Clear();
         int selected=-1;
@@ -959,11 +1022,19 @@ void MainWindow::settings_page(){
         const int index=default_box.SelectedIndex();int n=0;
         for(auto id:draft->order)if(draft->visible(id)&&id!=8){if(n++==index){draft->default_section=id;return;}}
     };
-    StackPanel actions;actions.Orientation(Orientation::Horizontal);actions.Spacing(8);page.Children().Append(actions);
+
+    StackPanel actions;actions.Orientation(Orientation::Horizontal);actions.Spacing(8);layout.Children().Append(actions);
     Button up;up.Content(box_value(L"Move up"));actions.Children().Append(up);
     Button down;down.Content(box_value(L"Move down"));actions.Children().Append(down);
-    Button toggle;toggle.Content(box_value(L"Show / hide"));actions.Children().Append(toggle);
-    Button reset;reset.Content(box_value(L"Restore defaults"));actions.Children().Append(reset);
+    Button toggle;toggle.Content(box_value(L"Hide"));actions.Children().Append(toggle);
+    Button reset;reset.Content(box_value(L"Reset tab layout"));reset.HorizontalAlignment(HorizontalAlignment::Left);layout.Children().Append(reset);
+    auto update_actions=[draft,list,up,down,toggle](){
+        const int index=list.SelectedIndex();
+        const bool selected=index>=0&&index<9;
+        up.IsEnabled(selected&&index>0);down.IsEnabled(selected&&index<8);toggle.IsEnabled(selected);
+        toggle.Content(box_value(selected&&draft->visible(draft->order[size_t(index)])?L"Hide":L"Show"));
+    };
+    list.SelectionChanged([update_actions](auto const&,auto const&){update_actions();});update_actions();
     auto move=[draft,list,refresh,remember_default](int delta){
         const int i=list.SelectedIndex(),j=i+delta;if(i<0||j<0||j>=9)return;remember_default();
         std::swap(draft->order[size_t(i)],draft->order[size_t(j)]);refresh();list.SelectedIndex(j);
@@ -978,42 +1049,75 @@ void MainWindow::settings_page(){
         refresh();
     });
     reset.Click([draft,refresh](auto const&,auto const&){repaste::UiPreferences defaults;draft->order=defaults.order;draft->hidden=0;draft->default_section=0;refresh();});
-    CheckBox winv;winv.Content(box_value(L"Replace Windows clipboard shortcut (Win+V)"));winv.IsChecked(box_value(draft->replace_winv!=0).as<Windows::Foundation::IReference<bool>>());page.Children().Append(winv);
-    CheckBox replace_emoji;replace_emoji.Content(box_value(L"Replace Windows emoji shortcuts (Win+. / Win+;)"));replace_emoji.IsChecked(box_value(draft->replace_emoji!=0).as<Windows::Foundation::IReference<bool>>());page.Children().Append(replace_emoji);
+
+    auto count=number(pages[2],L"Maximum unpinned items",L"Pinned entries are kept outside the ordinary item limit.",clip.count);
+    count.Minimum(1);count.Maximum(repaste::max_items);
+    auto storage=number(pages[2],L"Storage limit (MiB)",L"Maximum storage for clipboard history.",clip.megabytes);
+    storage.Minimum(1);storage.Maximum(repaste::max_history_bytes/(1024*1024));
+    note(pages[2],L"Reducing these limits may permanently remove unpinned history. Pinned items are kept.");
+    auto thumbs=toggle_card(pages[2],L"Image thumbnails",L"Show image previews in clipboard history.",clip.thumbnails);
+    heading(pages[2],L"Excluded applications");
+    auto exclusions=block(pages[2]);
+    note(exclusions,L"Clipboard changes from these applications are not captured. Enter one executable name per line.");
+    TextBox excluded;excluded.AcceptsReturn(true);excluded.MaxLength(4096);excluded.MinHeight(100);
+    excluded.TextWrapping(TextWrapping::Wrap);excluded.Text(hstring(clip.exclusions));
+    Automation::AutomationProperties::SetName(excluded,L"Excluded application executable names");exclusions.Children().Append(excluded);
+
+    heading(pages[3],L"Windows shortcuts");
+    auto winv=toggle_card(pages[3],L"Replace Win+V",L"Open RePaste instead of Windows clipboard history.",draft->replace_winv!=0);
+    auto replace_emoji=toggle_card(pages[3],L"Replace Win+. / Win+;",L"Open RePaste instead of the Windows emoji panel.",draft->replace_emoji!=0);
+    heading(pages[3],L"RePaste shortcuts");
     auto shortcut=[&](const wchar_t* title,DWORD key){
-        ComboBox box;box.Header(box_value(title));box.Items().Append(box_value(L"Disabled"));
+        ComboBox box;box.Width(168);box.Items().Append(box_value(L"Disabled"));
         int selected=0;
         for(wchar_t ch=L'A';ch<=L'Z';++ch){if(ch==L'V')continue;
             if(key==static_cast<DWORD>(ch))selected=static_cast<int>(box.Items().Size());
             box.Items().Append(box_value(hstring(std::wstring(L"Ctrl+Alt+")+ch)));
         }
-        box.SelectedIndex(selected);page.Children().Append(box);return box;
+        box.SelectedIndex(selected);card(pages[3],title,L"",box);return box;
     };
-    auto prompts_key=shortcut(L"AI Prompts shortcut",draft->prompts_key);
-    auto secrets_key=shortcut(L"Secrets shortcut",draft->secrets_key);
-    CheckBox startup;startup.Content(box_value(L"Start RePaste when I sign in to Windows"));startup.IsChecked(box_value(core::startup_enabled()).as<Windows::Foundation::IReference<bool>>());page.Children().Append(startup);
-    label(L"Clipboard");
-    auto count=number(L"Maximum unpinned items",clip.count);count.Minimum(1);count.Maximum(repaste::max_items);
-    auto storage=number(L"Storage limit (MiB)",clip.megabytes);storage.Minimum(1);storage.Maximum(repaste::max_history_bytes/(1024*1024));
-    CheckBox thumbs;thumbs.Content(box_value(L"Image thumbnails"));thumbs.IsChecked(box_value(clip.thumbnails).as<Windows::Foundation::IReference<bool>>());page.Children().Append(thumbs);
-    TextBox excluded;excluded.Header(box_value(L"Excluded applications (executable names, one per line)"));excluded.AcceptsReturn(true);excluded.MaxLength(4096);excluded.MinHeight(80);excluded.Text(hstring(clip.exclusions));page.Children().Append(excluded);
-    TextBlock warning;warning.Text(L"Reducing limits may permanently remove unpinned history. Pinned items are kept.");warning.TextWrapping(TextWrapping::Wrap);page.Children().Append(warning);
-    ScrollViewer scroll;scroll.Content(page);Grid::SetRow(scroll,1);root.Children().Append(scroll);
-    StackPanel footer;footer.Spacing(8);
-    TextBlock status;status.TextWrapping(TextWrapping::Wrap);if(!preferences_valid_)status.Text(L"Preferences could not be loaded. Saving will replace them.");
+    auto prompts_key=shortcut(L"AI Prompts",draft->prompts_key);
+    auto secrets_key=shortcut(L"Secrets",draft->secrets_key);
+    heading(pages[3],L"Startup");
+    auto startup=toggle_card(pages[3],L"Start with Windows",L"Launch RePaste when you sign in.",core::startup_enabled());
+
+    Button backup_button;backup_button.Content(box_value(L"Create backup"));
+    card(pages[4],L"Create encrypted backup",L"Save selected sections to a password-protected file.",backup_button);
+    Button restore_button;restore_button.Content(box_value(L"Restore backup"));
+    card(pages[4],L"Restore from backup",L"Review the sections before replacing existing data.",restore_button);
+    note(pages[4],L"Backup uses saved settings. Restore requires confirmation and closes RePaste when successful.");
+
+    Grid content;content.Padding(Thickness{24,16,24,16});content.RowSpacing(12);
+    RowDefinition body;body.Height(GridLength{1,GridUnitType::Star});content.RowDefinitions().Append(body);
+    RowDefinition bottom;bottom.Height(GridLength{1,GridUnitType::Auto});content.RowDefinitions().Append(bottom);
+    ScrollViewer scroll;scroll.HorizontalScrollMode(ScrollMode::Disabled);
+    scroll.HorizontalScrollBarVisibility(ScrollBarVisibility::Disabled);scroll.VerticalScrollMode(ScrollMode::Enabled);
+    scroll.VerticalScrollBarVisibility(ScrollBarVisibility::Auto);scroll.HorizontalContentAlignment(HorizontalAlignment::Stretch);
+    scroll.Content(page_host);content.Children().Append(scroll);
+    Grid footer;footer.ColumnSpacing(12);footer.Padding(Thickness{0,8,0,0});
+    ColumnDefinition message_column;message_column.Width(GridLength{1,GridUnitType::Star});footer.ColumnDefinitions().Append(message_column);
+    ColumnDefinition save_column;save_column.Width(GridLength{1,GridUnitType::Auto});footer.ColumnDefinitions().Append(save_column);
+    TextBlock status;status.TextWrapping(TextWrapping::Wrap);status.VerticalAlignment(VerticalAlignment::Center);
+    if(!preferences_valid_)status.Text(L"Preferences could not be loaded. Saving will replace them.");
+    else status.Text(L"Save to apply your changes.");
     footer.Children().Append(status);
-    Button save;save.Content(box_value(L"Save settings"));footer.Children().Append(save);Grid::SetRow(footer,2);root.Children().Append(footer);
-    label(L"Backup");
-    Button backup_button;backup_button.Content(box_value(L"Create backup…"));page.Children().Append(backup_button);
+    Button save;save.Content(box_value(L"Save settings"));save.VerticalAlignment(VerticalAlignment::Center);
+    Grid::SetColumn(save,1);footer.Children().Append(save);Grid::SetRow(footer,1);content.Children().Append(footer);
+    nav.Content(content);root.Children().Append(nav);
+    nav.SelectionChanged([pages,nav_items,scroll](auto const& sender,auto const&){
+        const auto selected=sender.SelectedItem().template try_as<NavigationViewItem>();
+        for(size_t i=0;i<pages.size();++i)pages[i].Visibility(selected==nav_items[i]?Visibility::Visible:Visibility::Collapsed);
+        scroll.ChangeView(nullptr,box_value(0.0).as<Windows::Foundation::IReference<double>>(),nullptr,true);
+    });
+    nav.SelectedItem(nav_items[0]);
     backup_button.Click([this,status](auto const&,auto const&){create_backup(status);});
-    Button restore_button;restore_button.Content(box_value(L"Restore backup…"));page.Children().Append(restore_button);
     restore_button.Click([this,status](auto const&,auto const&){restore_backup(status);});
     back.Click([this](auto const&,auto const&){open_manager();});
     save.Click([this,draft,theme,emoji,count,storage,thumbs,excluded,winv,replace_emoji,prompts_key,secrets_key,startup,status,remember_default](auto const&,auto const&){
         remember_default();
         auto next=*draft;next.theme=static_cast<DWORD>(theme.SelectedIndex());next.emoji=static_cast<DWORD>(emoji.SelectedIndex());
-        const auto checked=winv.IsChecked();next.replace_winv=checked&&checked.Value()?1:0;
-        const auto flag=replace_emoji.IsChecked();next.replace_emoji=flag&&flag.Value()?1:0;
+        next.replace_winv=winv.IsOn()?1:0;
+        next.replace_emoji=replace_emoji.IsOn()?1:0;
         auto key=[](int index)->DWORD{if(index<=0||index>25)return 0;DWORD ch=static_cast<DWORD>('A'+index-1);return ch>='V'?ch+1:ch;};
         next.prompts_key=key(prompts_key.SelectedIndex());next.secrets_key=key(secrets_key.SelectedIndex());
         if(!next.valid()){status.Text(L"Keep the default section visible, disable shortcuts for hidden tabs, and choose distinct shortcut keys.");return;}
@@ -1021,9 +1125,9 @@ void MainWindow::settings_page(){
         if(!(n>=1&&n<=repaste::max_items&&mb>=1&&mb<=repaste::max_history_bytes/(1024*1024))||
             n!=static_cast<UINT>(n)||mb!=static_cast<UINT>(mb)){status.Text(L"Enter whole numbers within the limits.");return;}
         repaste::Settings clipboard;clipboard.count=static_cast<UINT>(n);clipboard.megabytes=static_cast<UINT>(mb);
-        auto thumb=thumbs.IsChecked();clipboard.thumbnails=thumb&&thumb.Value();clipboard.exclusions=excluded.Text().c_str();
+        clipboard.thumbnails=thumbs.IsOn();clipboard.exclusions=excluded.Text().c_str();
         const auto old=preferences_;
-        const auto start=startup.IsChecked();const bool requested=start&&start.Value(),previous=core::startup_enabled();
+        const bool requested=startup.IsOn(),previous=core::startup_enabled();
         if(!core::apply_shortcuts(shortcuts_for(next))){status.Text(L"Shortcut unavailable. Choose another key.");return;}
         if(!repaste::save_ui_preferences(next)){core::apply_shortcuts(shortcuts_for(old));status.Text(L"Could not save preferences.");return;}
         if(requested!=previous&&!core::set_startup(requested)){
@@ -1035,7 +1139,7 @@ void MainWindow::settings_page(){
         }
         preferences_=next;preferences_valid_=true;apply_preferences();status.Text(L"Settings saved.");
     });
-    settings_root_=root;manager_.Content(root);
+    settings_root_=root;manager_.Title(L"RePaste — Settings");manager_.Content(root);
 }
 
 
@@ -1225,7 +1329,7 @@ void MainWindow::open_manager(std::wstring prefill) {
     core::dismiss();
     ensure_prompts();
     if(!manager_)build_manager();
-    settings_visible_=false;manager_.Content(manager_root_);
+    settings_visible_=false;manager_.Title(L"RePaste — Management");manager_.Content(manager_root_);
     manager_visible_=true;
     manager_.Activate();
     refresh_manager();
