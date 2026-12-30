@@ -26,6 +26,10 @@ struct MainWindow : MainWindowT<MainWindow>, repaste::frontend::PanelView {
     bool prepare_open(int requested_section) override;
     void open_secret_panel(HWND window,HWND focus,DWORD thread,DWORD pid) override;
     void initialize_preferences();
+    void card_tapped(Windows::Foundation::IInspectable const& sender,Microsoft::UI::Xaml::Input::TappedRoutedEventArgs const& e);
+    void card_more(Windows::Foundation::IInspectable const& sender,Microsoft::UI::Xaml::RoutedEventArgs const& e);
+    void card_pin(Windows::Foundation::IInspectable const& sender,Microsoft::UI::Xaml::RoutedEventArgs const& e);
+    void card_context(Windows::Foundation::IInspectable const& sender,Microsoft::UI::Xaml::Input::ContextRequestedEventArgs const& e);
 private:
     HWND hwnd_{};
     std::vector<uint64_t> visible_;
@@ -112,6 +116,11 @@ private:
     std::wstring category_choice() const;
     void refresh_categories(const std::wstring& filter,const std::wstring& choice);
     winrt::fire_and_forget category_dialog(int action);
+    uint64_t results_epoch_{};
+    Microsoft::UI::Xaml::Controls::MenuFlyout card_menu_{nullptr};
+    int card_index(Windows::Foundation::IInspectable const& sender);
+    void show_card_menu(int index,Microsoft::UI::Xaml::FrameworkElement const& anchor);
+    void panel_message(hstring const& message);
     void selection_changed();
     void key_down(Microsoft::UI::Xaml::Input::KeyRoutedEventArgs const& e);
     void key_up(Microsoft::UI::Xaml::Input::KeyRoutedEventArgs const& e);
