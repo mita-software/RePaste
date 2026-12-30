@@ -53,6 +53,18 @@
       <AdditionalDependencies>user32.lib;gdi32.lib;shell32.lib;shlwapi.lib;comctl32.lib;crypt32.lib;bcrypt.lib;ncrypt.lib;ole32.lib;uuid.lib;wtsapi32.lib;windowscodecs.lib;winhttp.lib;advapi32.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
+  <!-- MSVC 14.52 can emit unguarded AVX during whole-program optimization
+       even with /arch:SSE2 (nvaccess/nvda#21255, #21268).
+       Keep normal per-translation-unit optimization; disable LTCG only for
+       the affected desktop v145 compatibility build. -->
+  <ItemDefinitionGroup Condition="'$(RePasteCompatibilityBuild)' == 'true'">
+    <ClCompile>
+      <AdditionalOptions>%(AdditionalOptions) /GL-</AdditionalOptions>
+    </ClCompile>
+    <Link>
+      <AdditionalOptions>%(AdditionalOptions) /LTCG:OFF</AdditionalOptions>
+    </Link>
+  </ItemDefinitionGroup>
   <ItemGroup><ApplicationDefinition Include="App.xaml" /><Page Include="MainWindow.xaml" /><Midl Include="Project.idl" /><Manifest Include="app.manifest" /><ResourceCompile Include="..\src\settings.rc" /></ItemGroup>
   <ItemGroup><ClInclude Include="pch.h" /><ClInclude Include="App.xaml.h"><DependentUpon>App.xaml</DependentUpon><SubType>Code</SubType></ClInclude><ClInclude Include="MainWindow.xaml.h"><DependentUpon>MainWindow.xaml</DependentUpon><SubType>Code</SubType></ClInclude></ItemGroup>
   <ItemGroup><ClCompile Include="App.xaml.cpp"><DependentUpon>App.xaml</DependentUpon><SubType>Code</SubType></ClCompile><ClCompile Include="MainWindow.xaml.cpp"><DependentUpon>MainWindow.xaml</DependentUpon><SubType>Code</SubType></ClCompile><ClCompile Include="$(GeneratedFilesDir)module.g.cpp" /><ClCompile Include="..\src\main.cpp" /></ItemGroup>
