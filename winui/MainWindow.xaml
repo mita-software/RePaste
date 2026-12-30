@@ -56,6 +56,9 @@
             <ItemsPanelTemplate x:Key="EmojiItemsPanel">
                 <ItemsWrapGrid Orientation="Horizontal" ItemWidth="56" ItemHeight="56"/>
             </ItemsPanelTemplate>
+            <ItemsPanelTemplate x:Key="KaomojiItemsPanel">
+                <ItemsWrapGrid Orientation="Horizontal" ItemWidth="112" ItemHeight="56"/>
+            </ItemsPanelTemplate>
             <Style x:Key="EmojiItemContainer" TargetType="GridViewItem">
                 <Setter Property="Padding" Value="0"/>
                 <Setter Property="Margin" Value="2"/>
@@ -439,6 +442,12 @@
                       Padding="0,0,16,0" ScrollViewer.VerticalScrollBarVisibility="Auto"
                       ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                       ItemsPanel="{StaticResource EmojiItemsPanel}"
+                      ItemTemplate="{StaticResource EmojiItemTemplate}"
+                      ItemContainerStyle="{StaticResource EmojiItemContainer}"/>
+            <GridView x:Name="KaomojiItems" Grid.Row="1" Visibility="Collapsed" SelectionMode="Single"
+                      Padding="0,0,16,0" ScrollViewer.VerticalScrollBarVisibility="Auto"
+                      ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                      ItemsPanel="{StaticResource KaomojiItemsPanel}"
                       ItemTemplate="{StaticResource EmojiItemTemplate}"
                       ItemContainerStyle="{StaticResource EmojiItemContainer}"/>
             <TextBlock x:Name="EmptyState" Grid.Row="1" Text="No items. Copy something or change the search." TextWrapping="Wrap"
