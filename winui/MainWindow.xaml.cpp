@@ -6,6 +6,8 @@
 #include <microsoft.ui.xaml.window.h>
 #include <winrt/Microsoft.UI.Xaml.Automation.h>
 #include <shellapi.h>
+#include <dwmapi.h>
+#pragma comment(lib,"dwmapi.lib")
 #include <algorithm>
 #include <cstring>
 #include "../src/search.hpp"
@@ -35,6 +37,11 @@ MainWindow::MainWindow() {
     Title(L"RePaste");
     static_cast<Window>(*this).as<IWindowNative>()->get_WindowHandle(&hwnd_);
     AppWindow().IsShownInSwitchers(false);
+    auto presenter=AppWindow().Presenter().as<Microsoft::UI::Windowing::OverlappedPresenter>();
+    presenter.SetBorderAndTitleBar(true,false);
+    presenter.IsMinimizable(false);presenter.IsMaximizable(false);presenter.IsResizable(true);
+    const DWM_WINDOW_CORNER_PREFERENCE corners=DWMWCP_ROUND;
+    DwmSetWindowAttribute(hwnd_,DWMWA_WINDOW_CORNER_PREFERENCE,&corners,sizeof(corners));
     AppWindow().Closing([this](auto const&,auto const& e){
         if (!exiting_) { e.Cancel(true); core::dismiss(); }
     });
@@ -57,23 +64,27 @@ MainWindow::MainWindow() {
     OnlineSearch().Click([this](auto const&,auto const&){search_online();});
     SearchAll().Checked([this](auto const&,auto const&){if(!loading_)set_search_all(true);});
     SearchAll().Unchecked([this](auto const&,auto const&){if(!loading_)set_search_all(false);});
-    EmojiSource().SelectionChanged([this](auto const&,auto const&){if(preference_loading_)return;const int i=EmojiSource().SelectedIndex();if(i<0||i>1)return;auto next=preferences_;next.emoji=static_cast<DWORD>(i);if(repaste::save_ui_preferences(next))preferences_=next;else{preference_loading_=true;EmojiSource().SelectedIndex(preferences_.emoji);preference_loading_=false;Status().Text(L"Could not save preferences.");}if(shown_&&section_==4){clear_media();selection_changed();}});
-    MediaPreview().Click([this](auto const&,auto const&){preview_online();});
-    CopyArtwork().Click([this](auto const&,auto const&){copy_online(true);});
-    MediaSource().Click([this](auto const&,auto const&){
-        const auto id=row_id();
-        const std::wstring url=section_==7&&id&&id<=gifs_.size()?gifs_[size_t(id-1)].source:L"https://github.com/jdecked/twemoji/blob/main/LICENSE-GRAPHICS";
-        ShellExecuteW(hwnd_,L"open",url.c_str(),nullptr,nullptr,SW_SHOWNORMAL);
-    });
+    EmojiSource().SelectionChanged([this](auto const&,auto const&){if(preference_loading_)return;const int i=EmojiSource().SelectedIndex();if(i<0||i>1)return;auto next=preferences_;next.emoji=static_cast<DWORD>(i);if(repaste::save_ui_preferences(next))preferences_=next;else{preference_loading_=true;EmojiSource().SelectedIndex(preferences_.emoji);preference_loading_=false;panel_message(L"Could not save preferences.");}if(shown_&&section_==4){clear_media();selection_changed();}});
     ManageButton().Click([this](auto const&,auto const&){open_manager();});
+    ClosePanelButton().Click([this](auto const&,auto const&){core::dismiss();});
     SecretsButton().Click([this](auto const&,auto const&){show_secrets();});
-    SavePromptButton().Click([this](auto const&,auto const&){auto text=core::selected_clipboard_text(selection());if(!text.empty())open_manager(std::move(text));});
-    PinButton().Click([this](auto const&,auto const&){if(is_clipboard_selection())core::pin();});
-    DeleteButton().Click([this](auto const&,auto const&){if(is_clipboard_selection())core::remove();});
-    CopyButton().Click([this](auto const&,auto const&){transfer(true);});
-    PasteButton().Click([this](auto const&,auto const&){transfer();});
     Items().SelectionChanged([this](auto const&,auto const&){if(!loading_)selection_changed();});
-    Items().DoubleTapped([this](auto const&,auto const&){transfer();});
+    Items().ContainerContentChanging([this](auto const&,ContainerContentChangingEventArgs const& args){
+        if(args.InRecycleQueue())return;
+        const int index=args.ItemIndex();
+        if(index<0||static_cast<size_t>(index)>=kinds_.size())return;
+        const auto root=args.ItemContainer().ContentTemplateRoot().try_as<FrameworkElement>();
+        if(!root)return;
+        const auto pin=root.FindName(L"CardPin").try_as<Button>();
+        const auto icon=root.FindName(L"CardPinIcon").try_as<FontIcon>();
+        if(!pin||!icon)return;
+        const bool clipboard=kinds_[size_t(index)]==repaste::RecentKind::clipboard;
+        pin.Visibility(clipboard?Visibility::Visible:Visibility::Collapsed);
+        icon.Glyph(pins_[size_t(index)]?L"\uE77A":L"\uE718");
+        const hstring action=pins_[size_t(index)]?L"Unpin":L"Pin";
+        Automation::AutomationProperties::SetName(pin,action);
+        ToolTipService::SetToolTip(pin,box_value(action));
+    });
     Root().PreviewKeyDown([this](auto const&,auto const& e){key_down(e);});
     Root().PreviewKeyUp([this](auto const&,auto const& e){key_up(e);});
     Activated([this](auto const&,auto const& e){
@@ -100,7 +111,7 @@ void MainWindow::render(const std::vector<repaste::Item>& history,bool pinned,ui
     loading_=true;
     pinned_=pinned;
     section_=pinned?1:0;sync_tabs();
-    auto list=Items().Items();list.Clear();visible_.clear();pins_.clear();kinds_.clear();
+    auto list=Items().Items();++results_epoch_;list.Clear();visible_.clear();pins_.clear();kinds_.clear();
     const std::wstring q=Search().Text().c_str();
     int selected=0;
     for(const auto& item:history) {
@@ -120,7 +131,15 @@ void MainWindow::render(const std::vector<repaste::Item>& history,bool pinned,ui
     EmptyState().Visibility(visible_.empty()?Visibility::Visible:Visibility::Collapsed);
     loading_=false;selection_changed();
 }
-void MainWindow::status_text(const std::wstring& text) { if(!search_all_&&section_<2)Status().Text(hstring(text)); }
+void MainWindow::panel_message(hstring const& message){
+    Status().Text(message);Status().Visibility(message.empty()?Visibility::Collapsed:Visibility::Visible);
+}
+void MainWindow::status_text(const std::wstring& text){
+    if(!search_all_&&section_<2){
+        const bool ordinary=text.starts_with(L"Monitoring active")&&text.find(L"(local encrypted)")!=std::wstring::npos;
+        panel_message(ordinary?hstring{}:hstring(text));
+    }
+}
 void MainWindow::clear_query() {
     loading_=true;Search().Text(L"");loading_=false;
 }
@@ -132,26 +151,82 @@ void MainWindow::activate_panel() {
 }
 void MainWindow::hide_panel() {
     if(!shown_)return;
+    if(card_menu_)card_menu_.Hide();
+    core::remember_size();
+    panel_message(L"");
     shown_=false;plain_id_=0;numbered_id_=0;composing_=false;clear_media();gifs_.clear();search_all_=false;
     loading_=true;SearchAll().IsChecked(box_value(false).as<Windows::Foundation::IReference<bool>>());loading_=false;
     AppWindow().Hide();
-    loading_=true;Items().Items().Clear();visible_.clear();pins_.clear();kinds_.clear();Search().Text(L"");loading_=false;
+    loading_=true;++results_epoch_;Items().Items().Clear();visible_.clear();pins_.clear();kinds_.clear();Search().Text(L"");loading_=false;
     ImagePreview().Source(nullptr);ImagePreview().Visibility(Visibility::Collapsed);displayed_thumbnail_=0;
 }
 void MainWindow::secure_lock() { vault_.hide(); }
 void MainWindow::exit_app() { exiting_=true; vault_.close(); recent_.stop(); attachment_clipboard_.close(); if(manager_)manager_.Close(); Close(); Application::Current().Exit(); }
-void MainWindow::selection_changed() {
-    const int index=Items().SelectedIndex();
-    const bool has=index>=0&&size_t(index)<pins_.size();
-    PinButton().IsEnabled(has&&is_clipboard_selection());DeleteButton().IsEnabled(has&&is_clipboard_selection());CopyButton().IsEnabled(has);PasteButton().IsEnabled(has);
-    SavePromptButton().IsEnabled(has&&is_clipboard_selection());
-    PinButton().Text(has&&pins_[size_t(index)]?L"Unpin":L"Pin");
+int MainWindow::card_index(Windows::Foundation::IInspectable const& sender){
+    auto element=sender.try_as<DependencyObject>();
+    while(element){
+        if(auto container=element.try_as<ListViewItem>()){
+            return Items().IndexFromContainer(container);
+        }
+        element=Media::VisualTreeHelper::GetParent(element);
+    }
+    return -1;
+}
+void MainWindow::card_tapped(Windows::Foundation::IInspectable const& sender,Input::TappedRoutedEventArgs const& e){
+    e.Handled(true);
+    const int index=card_index(sender);
+    if(!shown_||index<0||size_t(index)>=visible_.size())return;
+    Items().SelectedIndex(index);transfer();
+}
+void MainWindow::card_pin(Windows::Foundation::IInspectable const& sender,RoutedEventArgs const& e){
+    e.Handled(true);
+    const int index=card_index(sender);
+    if(!shown_||index<0||size_t(index)>=kinds_.size()||kinds_[size_t(index)]!=repaste::RecentKind::clipboard)return;
+    Items().SelectedIndex(index);core::pin();
+}
+void MainWindow::card_more(Windows::Foundation::IInspectable const& sender,RoutedEventArgs const& e){
+    e.Handled(true);
+    show_card_menu(card_index(sender),sender.as<FrameworkElement>());
+}
+void MainWindow::card_context(Windows::Foundation::IInspectable const& sender,Input::ContextRequestedEventArgs const& e){
+    e.Handled(true);
+    show_card_menu(card_index(sender),sender.as<FrameworkElement>());
+}
+void MainWindow::show_card_menu(int index,FrameworkElement const& anchor){
+    if(!shown_||index<0||size_t(index)>=visible_.size())return;
+    Items().SelectedIndex(index);
+    if(card_menu_)card_menu_.Hide();
+    card_menu_=MenuFlyout();
+    const auto epoch=results_epoch_;
+    auto add=[&](const wchar_t* title,auto action){
+        MenuFlyoutItem item;item.Text(title);
+        item.Click([this,index,epoch,action](auto const&,auto const&){
+            if(!shown_||epoch!=results_epoch_||size_t(index)>=visible_.size())return;
+            Items().SelectedIndex(index);action();
+        });
+        card_menu_.Items().Append(item);
+    };
+    add(L"Paste",[this]{transfer();});
+    add(L"Copy",[this]{transfer(true);});
+    if(is_clipboard_selection()){
+        add(L"Paste as plain text",[this]{transfer(false,true);});
+        add(L"Save as prompt",[this]{auto text=core::selected_clipboard_text(selection());if(!text.empty())open_manager(std::move(text));});
+        add(L"Delete",[]{core::remove();});
+    }
     const bool gif=!search_all_&&section_==7,twemoji=!search_all_&&section_==4&&EmojiSource().SelectedIndex()==1;
+    if(twemoji)add(L"Copy as image",[this]{copy_online(true);});
+    if(gif||twemoji){
+        add(L"Load preview",[this]{preview_online();});
+        add(L"Source and license",[this]{
+            const auto id=row_id();
+            const std::wstring url=section_==7&&id&&id<=gifs_.size()?gifs_[size_t(id-1)].source:L"https://github.com/jdecked/twemoji/blob/main/LICENSE-GRAPHICS";
+            ShellExecuteW(hwnd_,L"open",url.c_str(),nullptr,nullptr,SW_SHOWNORMAL);
+        });
+    }
+    card_menu_.ShowAt(anchor);
+}
+void MainWindow::selection_changed(){
     if(media_id_!=row_id())clear_media();
-    MediaPreview().Visibility(gif||twemoji?Visibility::Visible:Visibility::Collapsed);
-    MediaSource().Visibility(gif||twemoji?Visibility::Visible:Visibility::Collapsed);
-    CopyArtwork().Visibility(twemoji?Visibility::Visible:Visibility::Collapsed);
-    MediaPreview().IsEnabled(has);MediaSource().IsEnabled(has);CopyArtwork().IsEnabled(has);
     thumbnail_ready();
 }
 void MainWindow::thumbnail_ready() {
@@ -195,6 +270,13 @@ void MainWindow::key_down(Input::KeyRoutedEventArgs const& e) {
     } else if(key==VirtualKey::F&&ctrl)Search().Focus(FocusState::Programmatic);
     else if(key==VirtualKey::Tab&&ctrl)navigate_section(shift?-1:1);
     else if(ctrl&&static_cast<unsigned>(key)>=0x31&&static_cast<unsigned>(key)<=0x39)numbered_section(static_cast<unsigned>(key)-0x31);
+    else if(key==VirtualKey::F10&&shift){
+        const auto index=Items().SelectedIndex();
+        if(index>=0){
+            auto anchor=Items().ContainerFromIndex(index).try_as<FrameworkElement>();
+            show_card_menu(index,anchor?anchor:Items().as<FrameworkElement>());
+        }
+    }
     else if(key==VirtualKey::P&&ctrl&&is_clipboard_selection())core::pin();
     else if(key==VirtualKey::Delete&&in_list&&is_clipboard_selection())core::remove();
     else if(key==VirtualKey::Enter&&in_search&&!search_all_&&section_==7&&!ctrl&&!shift) {search_online();}
@@ -241,7 +323,7 @@ void MainWindow::render_prompts(uint64_t preferred) {
     if(loading_)return;
     loading_=true;
     sync_tabs();
-    auto list=Items().Items();list.Clear();visible_.clear();pins_.clear();kinds_.clear();
+    auto list=Items().Items();++results_epoch_;list.Clear();visible_.clear();pins_.clear();kinds_.clear();
     const bool ok=ensure_prompts();const std::wstring q=Search().Text().c_str();
     int selected=0;
     if(ok)for(const auto& p:prompts_){
@@ -256,7 +338,7 @@ void MainWindow::render_prompts(uint64_t preferred) {
     if(!visible_.empty())Items().SelectedIndex(selected);
     EmptyState().Text(ok?L"No prompts. Use Manage to create one.":L"Encrypted prompts unavailable. Existing data preserved.");
     EmptyState().Visibility(visible_.empty()?Visibility::Visible:Visibility::Collapsed);
-    Status().Text(hstring(std::to_wstring(visible_.size())+L" prompts"));
+    panel_message(L"");
     loading_=false;selection_changed();
 }
 void MainWindow::reveal_active_tab(){
@@ -266,7 +348,11 @@ void MainWindow::reveal_active_tab(){
 }
 void MainWindow::sync_tabs(){
     Primitives::ToggleButton tabs[]{ClipboardTab(),PinnedTab(),PromptsTab(),RecentTab(),EmojiTab(),KaomojiTab(),SymbolsTab(),GifTab()};
-    for(int i=0;i<8;++i)tabs[i].IsChecked(box_value(i==section_).as<Windows::Foundation::IReference<bool>>());
+    Border indicators[]{ClipboardIndicator(),PinnedIndicator(),PromptsIndicator(),RecentIndicator(),EmojiIndicator(),KaomojiIndicator(),SymbolsIndicator(),GifIndicator()};
+    for(int i=0;i<8;++i){
+        tabs[i].IsChecked(box_value(i==section_).as<Windows::Foundation::IReference<bool>>());
+        indicators[i].Visibility(i==section_?Visibility::Visible:Visibility::Collapsed);
+    }
     const wchar_t* hints[]{L"Search clipboard",L"Search pinned items",L"Search prompts",L"Search recent items",L"Search emoji",L"Search kaomoji",L"Search symbols",L"Search public-domain GIFs"};
     Search().PlaceholderText(search_all_?L"Search all local content":hints[section_]);
     Automation::AutomationProperties::SetName(Search(),Search().PlaceholderText());
@@ -276,7 +362,7 @@ void MainWindow::sync_tabs(){
 void MainWindow::render_extra(){
     if(loading_)return;
     loading_=true;sync_tabs();
-    auto list=Items().Items();list.Clear();visible_.clear();pins_.clear();kinds_.clear();
+    auto list=Items().Items();++results_epoch_;list.Clear();visible_.clear();pins_.clear();kinds_.clear();
     const std::wstring q=Search().Text().c_str();
     using repaste::RecentKind;
     auto add=[&](RecentKind kind,uint64_t id,bool pinned,const std::wstring& label){
@@ -310,7 +396,7 @@ void MainWindow::render_extra(){
     if(!visible_.empty())Items().SelectedIndex(0);
     EmptyState().Text(section_==3?L"No recent items. Use content from RePaste first.":L"No matching characters.");
     EmptyState().Visibility(visible_.empty()?Visibility::Visible:Visibility::Collapsed);
-    Status().Text(hstring(std::to_wstring(visible_.size())+L" items"));
+    panel_message(L"");
     loading_=false;selection_changed();
 }
 
@@ -324,7 +410,7 @@ void MainWindow::render_all(){
     if(loading_)return;
     const auto old_id=row_id();const auto old_kind=selected_kind();
     loading_=true;sync_tabs();
-    auto list=Items().Items();list.Clear();visible_.clear();pins_.clear();kinds_.clear();
+    auto list=Items().Items();++results_epoch_;list.Clear();visible_.clear();pins_.clear();kinds_.clear();
     using repaste::RecentKind;
     const std::wstring q=Search().Text().c_str();
     int selected=0;
@@ -357,7 +443,7 @@ void MainWindow::render_all(){
     if(!visible_.empty())Items().SelectedIndex(selected);
     EmptyState().Text(q.empty()?L"Type to search local content. Secrets and online media are excluded.":L"No matching local content.");
     EmptyState().Visibility(visible_.empty()?Visibility::Visible:Visibility::Collapsed);
-    Status().Text(hstring(std::to_wstring(visible_.size())+L" results"+(prompts_available?L"":L" · Prompts unavailable")));
+    panel_message(prompts_available?L"":L"Prompts unavailable");
     loading_=false;selection_changed();
 }
 
@@ -384,30 +470,30 @@ void MainWindow::clear_media(){
 void MainWindow::render_gifs(){
     if(loading_)return;
     const auto previous=row_id();
-    loading_=true;sync_tabs();auto list=Items().Items();list.Clear();visible_.clear();pins_.clear();kinds_.clear();
+    loading_=true;sync_tabs();auto list=Items().Items();++results_epoch_;list.Clear();visible_.clear();pins_.clear();kinds_.clear();
     for(size_t i=0;i<gifs_.size();++i){
-        list.Append(box_value(quick_result_label(i,gifs_[i].title)));visible_.push_back(i+1);pins_.push_back(false);kinds_.push_back(repaste::RecentKind{});
+        visible_.push_back(i+1);pins_.push_back(false);kinds_.push_back(repaste::RecentKind{});list.Append(box_value(quick_result_label(i,gifs_[i].title)));
     }
     if(!gifs_.empty())Items().SelectedIndex(previous&&previous<=gifs_.size()?static_cast<int>(previous-1):0);
     EmptyState().Text(L"Search Wikimedia Commons. Only public-domain and CC0 GIFs are shown.");
     EmptyState().Visibility(gifs_.empty()?Visibility::Visible:Visibility::Collapsed);
-    if(!online_busy_)Status().Text(hstring(std::to_wstring(gifs_.size())+L" results"));
+    if(!online_busy_)panel_message(L"");
     loading_=false;selection_changed();
 }
 winrt::fire_and_forget MainWindow::search_online(){
     auto lifetime=get_strong();
     if(!shown_||search_all_||section_!=7||online_busy_)co_return;
     const std::wstring query=Search().Text().c_str();
-    if(query.empty()||query.size()>120){Status().Text(L"Enter a search of 1–120 characters.");co_return;}
+    if(query.empty()||query.size()>120){panel_message(L"Enter a search of 1–120 characters.");co_return;}
     clear_media();gifs_.clear();render_gifs();online_busy_=true;
-    const auto epoch=media_epoch_;Status().Text(L"Searching…");
+    const auto epoch=media_epoch_;panel_message(L"Searching…");
     std::vector<repaste::online::Gif> results;
     winrt::apartment_context ui;co_await winrt::resume_background();
     try{results=repaste::online::search_gifs(query);}catch(...){}
     co_await ui;online_busy_=false;
     if(exiting_||!shown_||section_!=7||epoch!=media_epoch_)co_return;
     gifs_=std::move(results);render_gifs();
-    if(gifs_.empty())Status().Text(L"No eligible GIFs or provider unavailable.");
+    if(gifs_.empty())panel_message(L"No eligible GIFs or provider unavailable.");
 }
 winrt::fire_and_forget MainWindow::preview_online(){
     auto lifetime=get_strong();
@@ -418,7 +504,7 @@ winrt::fire_and_forget MainWindow::preview_online(){
     if(gif){if(id>gifs_.size())co_return;path=gifs_[size_t(id-1)].path;}
     else {const auto* ch=repaste::local_character(repaste::RecentKind::emoji,id);if(!ch)co_return;path=repaste::online::emoji_path(ch->value);}
     clear_media();online_busy_=true;media_id_=id;
-    const auto epoch=media_epoch_;Status().Text(L"Loading preview…");
+    const auto epoch=media_epoch_;panel_message(L"Loading preview…");
     repaste::online::Media result;
     winrt::apartment_context ui;co_await winrt::resume_background();
     const HRESULT com=CoInitializeEx(nullptr,COINIT_MULTITHREADED);
@@ -426,7 +512,7 @@ winrt::fire_and_forget MainWindow::preview_online(){
     if(SUCCEEDED(com))CoUninitialize();
     co_await ui;
     if(exiting_||!shown_||epoch!=media_epoch_||id!=row_id()){online_busy_=false;co_return;}
-    if(result.png.empty()){online_busy_=false;Status().Text(L"Image unavailable or exceeds preview limits.");co_return;}
+    if(result.png.empty()){online_busy_=false;panel_message(L"Image unavailable or exceeds preview limits.");co_return;}
     try{
         auto const& bytes=gif?result.gif:result.png;
         Windows::Storage::Streams::InMemoryRandomAccessStream stream;
@@ -437,8 +523,8 @@ winrt::fire_and_forget MainWindow::preview_online(){
         media_=std::move(result);media_id_=id;media_bitmap_=bitmap;
         ImagePreview().Source(bitmap);ImagePreview().Visibility(Visibility::Visible);
         if(gif&&Windows::UI::ViewManagement::UISettings().AnimationsEnabled())bitmap.Play();
-        Status().Text(gif?L"Wikimedia Commons · public domain / CC0":L"Twemoji · Twitter and contributors · CC BY 4.0");
-    }catch(...){if(shown_&&epoch==media_epoch_)Status().Text(L"Could not display preview.");}
+        panel_message(gif?L"Wikimedia Commons · public domain / CC0":L"Twemoji · Twitter and contributors · CC BY 4.0");
+    }catch(...){if(shown_&&epoch==media_epoch_)panel_message(L"Could not display preview.");}
     online_busy_=false;
 }
 void MainWindow::copy_online(bool copy_only){
@@ -453,7 +539,7 @@ void MainWindow::initialize_preferences(){
     preferences_valid_=repaste::load_ui_preferences(preferences_);
     apply_preferences();
     if(!core::apply_shortcuts(shortcuts_for(preferences_))){
-        Status().Text(L"Configured shortcut unavailable. Use Ctrl+Alt+V and check Settings.");
+        panel_message(L"Configured shortcut unavailable. Use Ctrl+Alt+V and check Settings.");
     }
 }
 void MainWindow::apply_preferences(){
