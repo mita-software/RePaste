@@ -27,6 +27,7 @@ Keyboard behavior in the Quick Panel:
 | Shift+Enter | Paste plain text, where applicable |
 | Ctrl+Enter | Copy only |
 | Ctrl+Tab / Ctrl+Shift+Tab | Next/previous visible section |
+| Ctrl+Right / Ctrl+Left | Next/previous visible section |
 | Ctrl+1–9 | Select section by current visible navigation order, including overflow |
 | Alt+1–9 | Paste corresponding numbered eligible result; never bypass Secret field selection or authentication |
 | Ctrl+F | Focus search |
