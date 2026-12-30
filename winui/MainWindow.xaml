@@ -7,7 +7,7 @@
             <ItemsPanelTemplate x:Key="EmojiItemsPanel">
                 <ItemsWrapGrid Orientation="Horizontal" ItemWidth="56" ItemHeight="56"/>
             </ItemsPanelTemplate>
-            <Style x:Key="EmojiItemContainer" TargetType="ListViewItem">
+            <Style x:Key="EmojiItemContainer" TargetType="GridViewItem">
                 <Setter Property="Padding" Value="0"/>
                 <Setter Property="Margin" Value="2"/>
                 <Setter Property="MinWidth" Value="0"/>
@@ -270,6 +270,12 @@
                     </Style>
                 </ListView.ItemContainerStyle>
             </ListView>
+            <GridView x:Name="EmojiItems" Grid.Row="1" Visibility="Collapsed" SelectionMode="Single"
+                      Padding="0,0,16,0" ScrollViewer.VerticalScrollBarVisibility="Auto"
+                      ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                      ItemsPanel="{StaticResource EmojiItemsPanel}"
+                      ItemTemplate="{StaticResource EmojiItemTemplate}"
+                      ItemContainerStyle="{StaticResource EmojiItemContainer}"/>
             <TextBlock x:Name="EmptyState" Grid.Row="1" Text="No items. Copy something or change the search." TextWrapping="Wrap"
                        TextAlignment="Center" Margin="16" HorizontalAlignment="Center" VerticalAlignment="Center"
                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" IsHitTestVisible="False"/>
