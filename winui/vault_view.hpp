@@ -297,6 +297,17 @@ class VaultView {
         if(store_.mode()!=repaste::VaultMode::open)timer_.Start();
     }
 public:
+    bool stage_restore_backup(const repaste::backup::Prepared& prepared,repaste::backup::Bytes& out){
+        if(!opened_){opened_=true;valid_=store_.open_local();}
+        if(!valid_)return false;
+        if(!store_.exists())return store_.stage_restore_file(prepared.secret_items,prepared.vault_mode,prepared.vault_timeout,out);
+        if(store_.mode()==repaste::VaultMode::open&&!store_.unlocked()){
+            if(!store_.unlock())return false;
+            const bool ok=store_.stage_restore_file(prepared.secret_items,prepared.vault_mode,prepared.vault_timeout,out);
+            store_.lock();return ok;
+        }
+        return ready()&&store_.stage_restore_file(prepared.secret_items,prepared.vault_mode,prepared.vault_timeout,out);
+    }
     bool export_backup(repaste::backup::SecretBytes& out){
         if(!opened_){opened_=true;valid_=store_.open_local();}
         if(!valid_)return false;
