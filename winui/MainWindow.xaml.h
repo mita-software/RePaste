@@ -51,7 +51,7 @@ private:
     void apply_preferences();
     void navigate_section(int delta);
     void numbered_section(unsigned index);
-    void show_secrets();
+    void show_secrets(std::wstring pending={});
     void settings_page();
     bool backup_busy_{};
     winrt::fire_and_forget create_backup(Microsoft::UI::Xaml::Controls::TextBlock status);
