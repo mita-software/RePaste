@@ -1441,6 +1441,7 @@ void MainWindow::build_manager() {
     manager_=Window();manager_.Title(L"RePaste — AI Prompts");
     const auto resources=Root().Resources();
     Grid root;root.Padding(Thickness{20,16,20,16});root.ColumnSpacing(16);root.RowSpacing(12);
+    root.Style(resources.Lookup(box_value(L"PromptManagerRoot")).as<Style>());
     root.RequestedTheme(Root().RequestedTheme());
     RowDefinition head;head.Height(GridLength{1,GridUnitType::Auto});root.RowDefinitions().Append(head);
     RowDefinition content;content.Height(GridLength{1,GridUnitType::Star});root.RowDefinitions().Append(content);
@@ -1491,7 +1492,8 @@ void MainWindow::build_manager() {
     Grid::SetRow(manage_list_,1);browser.Children().Append(manage_list_);
     Grid::SetRow(browser,1);root.Children().Append(browser);
 
-    Grid editor;editor.RowSpacing(8);row_def(editor,GridUnitType::Auto);row_def(editor,GridUnitType::Star);row_def(editor,GridUnitType::Auto);
+    Grid editor;editor.RowSpacing(8);row_def(editor,GridUnitType::Auto);row_def(editor,GridUnitType::Star);
+    row_def(editor,GridUnitType::Auto);row_def(editor,GridUnitType::Auto);
     Grid editor_head;ColumnDefinition et;et.Width(GridLength{1,GridUnitType::Star});editor_head.ColumnDefinitions().Append(et);
     for(int i=0;i<2;++i){ColumnDefinition col;col.Width(GridLength{1,GridUnitType::Auto});editor_head.ColumnDefinitions().Append(col);}
     editor_head.ColumnSpacing(4);
@@ -1508,19 +1510,19 @@ void MainWindow::build_manager() {
     MenuFlyoutItem remove;remove.Text(L"Delete prompt");prompt_actions.Items().Append(remove);
     more.Flyout(prompt_actions);Grid::SetColumn(more,2);editor_head.Children().Append(more);editor.Children().Append(editor_head);
 
-    StackPanel fields;fields.Spacing(10);
+    StackPanel fields;fields.Spacing(10);fields.Margin(Thickness{0,0,16,0});
     title_=TextBox();title_.Header(box_value(L"Title"));title_.MaxLength(200);title_.TextReadingOrder(TextReadingOrder::DetectFromContent);fields.Children().Append(title_);
     category_choice_=ComboBox();category_choice_.Header(box_value(L"Category"));category_choice_.HorizontalAlignment(HorizontalAlignment::Stretch);fields.Children().Append(category_choice_);
     body_=TextBox();body_.Header(box_value(L"Prompt"));body_.AcceptsReturn(true);body_.TextWrapping(TextWrapping::Wrap);body_.MinHeight(200);body_.MaxLength(131072);
     body_.TextReadingOrder(TextReadingOrder::DetectFromContent);fields.Children().Append(body_);
-    attachment_expander_=Expander();attachment_expander_.Header(box_value(L"Attachments (0)"));attachment_expander_.HorizontalAlignment(HorizontalAlignment::Stretch);
-    attachment_expander_.HorizontalContentAlignment(HorizontalAlignment::Stretch);
-    attachment_expander_.IsExpanded(false);
-    StackPanel attachment_content;attachment_content.Spacing(8);
+    // Attachments have a permanent row outside the scrolling text fields.
+    StackPanel attachment_content;attachment_content.Spacing(6);attachment_content.Margin(Thickness{0,0,16,0});
     Grid attachment_tools;ColumnDefinition ah;ah.Width(GridLength{1,GridUnitType::Star});attachment_tools.ColumnDefinitions().Append(ah);
     for(int i=0;i<4;++i){ColumnDefinition col;col.Width(GridLength{1,GridUnitType::Auto});attachment_tools.ColumnDefinitions().Append(col);}
     attachment_tools.ColumnSpacing(4);
-    TextBlock attach_hint;attach_hint.Text(L"Drop files here");attach_hint.TextWrapping(TextWrapping::Wrap);attach_hint.VerticalAlignment(VerticalAlignment::Center);attachment_tools.Children().Append(attach_hint);
+    attachment_heading_=TextBlock();attachment_heading_.Text(L"Attachments (0)");attachment_heading_.FontSize(16);
+    attachment_heading_.FontWeight(Windows::UI::Text::FontWeights::SemiBold());attachment_heading_.VerticalAlignment(VerticalAlignment::Center);
+    attachment_heading_.TextTrimming(TextTrimming::CharacterEllipsis);attachment_tools.Children().Append(attachment_heading_);
     Button attach=prompt_button(L"\uE710",L"Add files");Grid::SetColumn(attach,1);attachment_tools.Children().Append(attach);
     Button earlier=prompt_button(L"\uE76B",L"Move attachment earlier");Grid::SetColumn(earlier,2);attachment_tools.Children().Append(earlier);
     Button later=prompt_button(L"\uE76C",L"Move attachment later");Grid::SetColumn(later,3);attachment_tools.Children().Append(later);
@@ -1532,11 +1534,18 @@ void MainWindow::build_manager() {
     attachment_list_=GridView();attachment_list_.SelectionMode(ListViewSelectionMode::Single);
     attachment_list_.ItemsPanel(resources.Lookup(box_value(L"PromptAttachmentPanel")).as<ItemsPanelTemplate>());
     attachment_list_.ItemContainerStyle(resources.Lookup(box_value(L"PromptAttachmentContainer")).as<Style>());
-    attachment_list_.MinHeight(88);attachment_list_.MaxHeight(184);attachment_list_.AllowDrop(true);
+    attachment_list_.Height(96);attachment_list_.Padding(Thickness{0,0,12,0});attachment_list_.AllowDrop(true);
     ScrollViewer::SetHorizontalScrollBarVisibility(attachment_list_,ScrollBarVisibility::Disabled);
-    attachment_content.Children().Append(attachment_list_);
-    attachment_preview_=Image();attachment_preview_.MaxHeight(140);attachment_preview_.MaxWidth(400);attachment_preview_.HorizontalAlignment(HorizontalAlignment::Left);
-    attachment_preview_.Stretch(Media::Stretch::Uniform);attachment_preview_.Visibility(Visibility::Collapsed);attachment_content.Children().Append(attachment_preview_);
+    ScrollViewer::SetVerticalScrollBarVisibility(attachment_list_,ScrollBarVisibility::Auto);
+    ToolTipService::SetToolTip(attachment_list_,box_value(L"Drop files here or use Add files"));
+    Grid attachment_row;attachment_row.ColumnSpacing(8);
+    ColumnDefinition tile_column;tile_column.Width(GridLength{1,GridUnitType::Star});attachment_row.ColumnDefinitions().Append(tile_column);
+    ColumnDefinition preview_column;preview_column.Width(GridLength{1,GridUnitType::Auto});attachment_row.ColumnDefinitions().Append(preview_column);
+    attachment_row.Children().Append(attachment_list_);
+    attachment_preview_=Image();attachment_preview_.MaxHeight(96);attachment_preview_.MaxWidth(120);
+    attachment_preview_.VerticalAlignment(VerticalAlignment::Center);attachment_preview_.Stretch(Media::Stretch::Uniform);
+    attachment_preview_.Visibility(Visibility::Collapsed);Grid::SetColumn(attachment_preview_,1);attachment_row.Children().Append(attachment_preview_);
+    attachment_content.Children().Append(attachment_row);
     attachment_list_.SelectionChanged([this](auto const&,auto const&){request_attachment_preview();});
     attachment_list_.DragOver([this](auto const&,DragEventArgs const& e){
         using namespace Windows::ApplicationModel::DataTransfer;
@@ -1554,7 +1563,7 @@ void MainWindow::build_manager() {
     };
     earlier.Click([reorder](auto const&,auto const&){reorder(-1);});
     later.Click([reorder](auto const&,auto const&){reorder(1);});
-    attachment_expander_.Content(attachment_content);fields.Children().Append(attachment_expander_);
+    Grid::SetRow(attachment_content,2);editor.Children().Append(attachment_content);
     ScrollViewer scroll;scroll.HorizontalScrollMode(ScrollMode::Disabled);scroll.HorizontalScrollBarVisibility(ScrollBarVisibility::Disabled);
     scroll.VerticalScrollMode(ScrollMode::Enabled);scroll.VerticalScrollBarVisibility(ScrollBarVisibility::Auto);scroll.HorizontalContentAlignment(HorizontalAlignment::Stretch);
     scroll.Content(fields);Grid::SetRow(scroll,1);editor.Children().Append(scroll);
@@ -1564,7 +1573,7 @@ void MainWindow::build_manager() {
     manage_status_=TextBlock();manage_status_.TextWrapping(TextWrapping::Wrap);manage_status_.VerticalAlignment(VerticalAlignment::Center);footer.Children().Append(manage_status_);
     Button cancel;cancel.Content(box_value(L"Cancel"));Grid::SetColumn(cancel,1);footer.Children().Append(cancel);
     Button save;save.Content(box_value(L"Save"));Grid::SetColumn(save,2);footer.Children().Append(save);
-    Grid::SetRow(footer,2);editor.Children().Append(footer);
+    Grid::SetRow(footer,3);editor.Children().Append(footer);
     Grid::SetRow(editor,1);Grid::SetColumn(editor,1);root.Children().Append(editor);
     manager_root_=root;
     manager_.Content(root);
@@ -1747,8 +1756,7 @@ void MainWindow::refresh_attachments() {
         attachment_tiles_.push_back(image);attachment_icons_.push_back(icon);attachment_decoded_.push_back(!attachment_is_image(a));
         list.Append(tile);
     }
-    attachment_expander_.Header(box_value(hstring(L"Attachments ("+std::to_wstring(draft_attachments_.size())+L")")));
-    attachment_expander_.IsExpanded(!draft_attachments_.empty());
+    attachment_heading_.Text(hstring(L"Attachments ("+std::to_wstring(draft_attachments_.size())+L")"));
     request_attachment_preview();
 }
 void MainWindow::add_attachments() {
