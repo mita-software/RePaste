@@ -2,7 +2,26 @@
     x:Class="RePastePreview.MainWindow"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
-    <Grid x:Name="Root" Background="{ThemeResource ApplicationPageBackgroundThemeBrush}" Padding="12" RowSpacing="8">
+    <Grid x:Name="Root" Background="{ThemeResource ApplicationPageBackgroundThemeBrush}" Padding="10" RowSpacing="8">
+        <Grid.Resources>
+            <Style x:Key="SmallIconButton" TargetType="Button">
+                <Setter Property="Background" Value="Transparent"/>
+                <Setter Property="BorderThickness" Value="0"/>
+                <Setter Property="Padding" Value="4"/>
+                <Setter Property="MinWidth" Value="0"/>
+                <Setter Property="MinHeight" Value="0"/>
+            </Style>
+            <Style x:Key="SectionButton" TargetType="ToggleButton">
+                <Setter Property="Background" Value="Transparent"/>
+                <Setter Property="BorderThickness" Value="0"/>
+                <Setter Property="Padding" Value="0"/>
+                <Setter Property="MinWidth" Value="0"/>
+                <Setter Property="Width" Value="36"/>
+                <Setter Property="Height" Value="34"/>
+                <Setter Property="HorizontalContentAlignment" Value="Center"/>
+                <Setter Property="VerticalContentAlignment" Value="Center"/>
+            </Style>
+        </Grid.Resources>
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
@@ -11,21 +30,76 @@
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
 
-        <Grid ColumnSpacing="8">
+        <Grid ColumnSpacing="4">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*"/>
                 <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="Auto"/>
             </Grid.ColumnDefinitions>
-            <TextBlock Text="RePaste" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center"/>
-            <Button x:Name="ManageButton" Grid.Column="1" AutomationProperties.Name="Open management" ToolTipService.ToolTip="Manage prompts and settings">
-                <StackPanel Orientation="Horizontal" Spacing="6">
-                    <FontIcon Glyph="&#xE8B7;" FontSize="14"/>
-                    <TextBlock Text="Manage"/>
-                </StackPanel>
+            <TextBlock Text="RePaste" FontSize="13" FontWeight="SemiBold" Margin="2,0,0,0" VerticalAlignment="Center"/>
+            <Button x:Name="ManageButton" Grid.Column="1" Style="{StaticResource SmallIconButton}" Width="30" Height="28" AutomationProperties.Name="Open management" ToolTipService.ToolTip="Manage prompts and settings">
+                <FontIcon Glyph="&#xE8B7;" FontSize="15"/>
+            </Button>
+            <Button x:Name="ClosePanelButton" Grid.Column="2" Style="{StaticResource SmallIconButton}" Width="30" Height="28" AutomationProperties.Name="Close panel" ToolTipService.ToolTip="Close (Esc)">
+                <FontIcon Glyph="&#xE8BB;" FontSize="12"/>
             </Button>
         </Grid>
 
-        <Grid Grid.Row="1" ColumnSpacing="6">
+        <ScrollViewer Grid.Row="1" HorizontalScrollMode="Enabled" HorizontalScrollBarVisibility="Auto" VerticalScrollMode="Disabled" VerticalScrollBarVisibility="Disabled">
+            <StackPanel x:Name="TabStrip" Orientation="Horizontal" Spacing="2" HorizontalAlignment="Center">
+                <ToggleButton x:Name="ClipboardTab" Style="{StaticResource SectionButton}" AutomationProperties.Name="Clipboard" ToolTipService.ToolTip="Clipboard" IsChecked="True">
+                    <Grid Width="20" Height="26">
+                        <FontIcon Glyph="&#xE77F;" FontSize="17" VerticalAlignment="Center"/>
+                        <Border x:Name="ClipboardIndicator" Width="14" Height="3" CornerRadius="1.5" VerticalAlignment="Bottom" HorizontalAlignment="Center" Background="{ThemeResource SystemAccentColorLight2}" Visibility="Visible"/>
+                    </Grid>
+                </ToggleButton>
+                <ToggleButton x:Name="PinnedTab" Style="{StaticResource SectionButton}" AutomationProperties.Name="Pinned" ToolTipService.ToolTip="Pinned">
+                    <Grid Width="20" Height="26">
+                        <FontIcon Glyph="&#xE718;" FontSize="17" VerticalAlignment="Center"/>
+                        <Border x:Name="PinnedIndicator" Width="14" Height="3" CornerRadius="1.5" VerticalAlignment="Bottom" HorizontalAlignment="Center" Background="{ThemeResource SystemAccentColorLight2}" Visibility="Collapsed"/>
+                    </Grid>
+                </ToggleButton>
+                <ToggleButton x:Name="PromptsTab" Style="{StaticResource SectionButton}" AutomationProperties.Name="AI Prompts" ToolTipService.ToolTip="AI Prompts">
+                    <Grid Width="20" Height="26">
+                        <FontIcon Glyph="&#xE8BD;" FontSize="17" VerticalAlignment="Center"/>
+                        <Border x:Name="PromptsIndicator" Width="14" Height="3" CornerRadius="1.5" VerticalAlignment="Bottom" HorizontalAlignment="Center" Background="{ThemeResource SystemAccentColorLight2}" Visibility="Collapsed"/>
+                    </Grid>
+                </ToggleButton>
+                <Button x:Name="SecretsButton" Style="{StaticResource SmallIconButton}" Width="36" Height="34" AutomationProperties.Name="Secrets" ToolTipService.ToolTip="Secrets"><FontIcon Glyph="&#xE72E;" FontSize="17"/></Button>
+                <ToggleButton x:Name="RecentTab" Style="{StaticResource SectionButton}" AutomationProperties.Name="Recent" ToolTipService.ToolTip="Recent">
+                    <Grid Width="20" Height="26">
+                        <FontIcon Glyph="&#xE823;" FontSize="17" VerticalAlignment="Center"/>
+                        <Border x:Name="RecentIndicator" Width="14" Height="3" CornerRadius="1.5" VerticalAlignment="Bottom" HorizontalAlignment="Center" Background="{ThemeResource SystemAccentColorLight2}" Visibility="Collapsed"/>
+                    </Grid>
+                </ToggleButton>
+                <ToggleButton x:Name="EmojiTab" Style="{StaticResource SectionButton}" AutomationProperties.Name="Emoji" ToolTipService.ToolTip="Emoji">
+                    <Grid Width="20" Height="26">
+                        <FontIcon Glyph="&#xE899;" FontSize="17" VerticalAlignment="Center"/>
+                        <Border x:Name="EmojiIndicator" Width="14" Height="3" CornerRadius="1.5" VerticalAlignment="Bottom" HorizontalAlignment="Center" Background="{ThemeResource SystemAccentColorLight2}" Visibility="Collapsed"/>
+                    </Grid>
+                </ToggleButton>
+                <ToggleButton x:Name="GifTab" Style="{StaticResource SectionButton}" AutomationProperties.Name="GIF" ToolTipService.ToolTip="GIF">
+                    <Grid Width="20" Height="26">
+                        <TextBlock Text="GIF" FontSize="13" FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        <Border x:Name="GifIndicator" Width="14" Height="3" CornerRadius="1.5" VerticalAlignment="Bottom" HorizontalAlignment="Center" Background="{ThemeResource SystemAccentColorLight2}" Visibility="Collapsed"/>
+                    </Grid>
+                </ToggleButton>
+                <ToggleButton x:Name="KaomojiTab" Style="{StaticResource SectionButton}" AutomationProperties.Name="Kaomoji" ToolTipService.ToolTip="Kaomoji">
+                    <Grid Width="20" Height="26">
+                        <TextBlock Text=";-)" FontSize="13" FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        <Border x:Name="KaomojiIndicator" Width="14" Height="3" CornerRadius="1.5" VerticalAlignment="Bottom" HorizontalAlignment="Center" Background="{ThemeResource SystemAccentColorLight2}" Visibility="Collapsed"/>
+                    </Grid>
+                </ToggleButton>
+                <ToggleButton x:Name="SymbolsTab" Style="{StaticResource SectionButton}" AutomationProperties.Name="Symbols" ToolTipService.ToolTip="Symbols">
+                    <Grid Width="20" Height="26">
+                        <TextBlock Text="Ω" FontSize="13" FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        <Border x:Name="SymbolsIndicator" Width="14" Height="3" CornerRadius="1.5" VerticalAlignment="Bottom" HorizontalAlignment="Center" Background="{ThemeResource SystemAccentColorLight2}" Visibility="Collapsed"/>
+                    </Grid>
+                </ToggleButton>
+            </StackPanel>
+        </ScrollViewer>
+
+        <Grid Grid.Row="2" ColumnSpacing="4">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="Auto"/>
                 <ColumnDefinition Width="*"/>
@@ -33,9 +107,9 @@
                 <ColumnDefinition Width="Auto"/>
                 <ColumnDefinition Width="Auto"/>
             </Grid.ColumnDefinitions>
-            <FontIcon Glyph="&#xE721;" FontSize="16" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" AutomationProperties.AccessibilityView="Raw"/>
-            <TextBox x:Name="Search" Grid.Column="1" PlaceholderText="Search clipboard" MaxLength="256" AutomationProperties.Name="Search" TextReadingOrder="DetectFromContent"/>
-            <ComboBox x:Name="EmojiSource" Grid.Column="2" Visibility="Collapsed" SelectedIndex="0" AutomationProperties.Name="Emoji source">
+            <FontIcon Glyph="&#xE721;" FontSize="14" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" AutomationProperties.AccessibilityView="Raw"/>
+            <TextBox x:Name="Search" Grid.Column="1" MinWidth="0" PlaceholderText="Search clipboard" MaxLength="256" AutomationProperties.Name="Search" TextReadingOrder="DetectFromContent"/>
+            <ComboBox x:Name="EmojiSource" Grid.Column="2" Visibility="Collapsed" SelectedIndex="0" AutomationProperties.Name="Emoji source" MinWidth="0">
                 <ComboBoxItem Content="Windows"/>
                 <ComboBoxItem Content="Twemoji"/>
             </ComboBox>
@@ -43,82 +117,53 @@
             <ToggleButton x:Name="SearchAll" Grid.Column="4" Content="All" AutomationProperties.Name="Search all local non-secret content" ToolTipService.ToolTip="Search all local content"/>
         </Grid>
 
-        <ScrollViewer Grid.Row="2" HorizontalScrollMode="Enabled" HorizontalScrollBarVisibility="Auto" VerticalScrollMode="Disabled" VerticalScrollBarVisibility="Disabled">
-            <StackPanel x:Name="TabStrip" Orientation="Horizontal" Spacing="4" Padding="0,0,0,4">
-                <ToggleButton x:Name="ClipboardTab" Content="Clipboard" IsChecked="True"/>
-                <ToggleButton x:Name="PinnedTab" Content="Pinned"/>
-                <ToggleButton x:Name="PromptsTab" Content="AI Prompts"/>
-                <Button x:Name="SecretsButton" Content="Secrets"/>
-                <ToggleButton x:Name="RecentTab" Content="Recent"/>
-                <ToggleButton x:Name="EmojiTab" Content="Emoji"/>
-                <ToggleButton x:Name="GifTab" Content="GIF"/>
-                <ToggleButton x:Name="KaomojiTab" Content="Kaomoji"/>
-                <ToggleButton x:Name="SymbolsTab" Content="Symbols"/>
-            </StackPanel>
-        </ScrollViewer>
+        <Grid Grid.Row="3">
+            <ListView x:Name="Items" SelectionMode="Single" Padding="0">
+                <ListView.ItemTemplate>
+                    <DataTemplate>
+                        <Border CornerRadius="6" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" Padding="6" ContextRequested="card_context">
+                            <Grid ColumnSpacing="4" MinHeight="48">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <Grid Background="Transparent" Tapped="card_tapped" ToolTipService.ToolTip="Paste (Enter)">
+                                    <TextBlock Padding="4" Text="{Binding}" TextWrapping="WrapWholeWords" MaxLines="3"
+                                               TextTrimming="CharacterEllipsis" TextReadingOrder="DetectFromContent" VerticalAlignment="Center"/>
+                                </Grid>
+                                <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                                    <Button Style="{StaticResource SmallIconButton}" Width="28" Height="26" AutomationProperties.Name="Item actions" ToolTipService.ToolTip="Item actions" Click="card_more">
+                                        <FontIcon Glyph="&#xE712;" FontSize="14"/>
+                                    </Button>
+                                    <Button x:Name="CardPin" Style="{StaticResource SmallIconButton}" Width="28" Height="26" Visibility="Collapsed" AutomationProperties.Name="Pin or unpin item" Click="card_pin">
+                                        <FontIcon x:Name="CardPinIcon" Glyph="&#xE718;" FontSize="13"/>
+                                    </Button>
+                                </StackPanel>
+                            </Grid>
+                        </Border>
+                    </DataTemplate>
+                </ListView.ItemTemplate>
+                <ListView.ItemContainerStyle>
+                    <Style TargetType="ListViewItem">
+                        <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                        <Setter Property="Padding" Value="0"/>
+                        <Setter Property="Margin" Value="0,0,0,6"/>
+                    </Style>
+                </ListView.ItemContainerStyle>
+            </ListView>
+            <TextBlock x:Name="EmptyState" Text="No items. Copy something or change the search." TextWrapping="Wrap"
+                       TextAlignment="Center" Margin="16" HorizontalAlignment="Center" VerticalAlignment="Center"
+                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" IsHitTestVisible="False"/>
+        </Grid>
 
-        <Border Grid.Row="3" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
-                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="8" Padding="4">
-            <Grid>
-                <ListView x:Name="Items" SelectionMode="Single">
-                    <ListView.ItemTemplate>
-                        <DataTemplate>
-                            <TextBlock Padding="4,6" Text="{Binding}" TextWrapping="WrapWholeWords"
-                                       MaxLines="3" TextTrimming="CharacterEllipsis" TextReadingOrder="DetectFromContent"/>
-                        </DataTemplate>
-                    </ListView.ItemTemplate>
-                    <ListView.ItemContainerStyle>
-                        <Style TargetType="ListViewItem">
-                            <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
-                            <Setter Property="Margin" Value="0,1"/>
-                            <Setter Property="MinHeight" Value="44"/>
-                        </Style>
-                    </ListView.ItemContainerStyle>
-                </ListView>
-                <TextBlock x:Name="EmptyState" Text="No items. Copy something or change the search." TextWrapping="Wrap"
-                           TextAlignment="Center" Margin="16" HorizontalAlignment="Center" VerticalAlignment="Center"
-                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" IsHitTestVisible="False"/>
-            </Grid>
-        </Border>
-
-        <Grid Grid.Row="4" RowSpacing="6" ColumnSpacing="8">
-            <Grid.RowDefinitions>
-                <RowDefinition Height="Auto"/>
-                <RowDefinition Height="Auto"/>
-            </Grid.RowDefinitions>
+        <Grid Grid.Row="4" ColumnSpacing="8">
             <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*"/>
                 <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="*"/>
             </Grid.ColumnDefinitions>
-            <Grid ColumnSpacing="8" VerticalAlignment="Center">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="Auto"/>
-                    <ColumnDefinition Width="*"/>
-                </Grid.ColumnDefinitions>
-                <Image x:Name="ImagePreview" Width="72" Height="54" Stretch="Uniform" Visibility="Collapsed" AutomationProperties.Name="Selected image preview"/>
-                <TextBlock x:Name="Status" Grid.Column="1" VerticalAlignment="Center" TextWrapping="Wrap"
-                           FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
-            </Grid>
-            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                <Button AutomationProperties.Name="More actions" ToolTipService.ToolTip="More actions">
-                    <FontIcon Glyph="&#xE712;" FontSize="16"/>
-                    <Button.Flyout>
-                        <MenuFlyout>
-                            <MenuFlyoutItem x:Name="CopyButton" Text="Copy"/>
-                            <MenuFlyoutItem x:Name="CopyArtwork" Text="Copy as image" Visibility="Collapsed"/>
-                            <MenuFlyoutItem x:Name="MediaPreview" Text="Load preview" Visibility="Collapsed"/>
-                            <MenuFlyoutItem x:Name="MediaSource" Text="Source and license" Visibility="Collapsed"/>
-                            <MenuFlyoutSeparator/>
-                            <MenuFlyoutItem x:Name="PinButton" Text="Pin"/>
-                            <MenuFlyoutItem x:Name="SavePromptButton" Text="Save as prompt"/>
-                            <MenuFlyoutItem x:Name="DeleteButton" Text="Delete"/>
-                        </MenuFlyout>
-                    </Button.Flyout>
-                </Button>
-                <Button x:Name="PasteButton" Content="Paste" Style="{StaticResource AccentButtonStyle}" MinWidth="76"/>
-            </StackPanel>
-            <TextBlock Grid.Row="1" Grid.ColumnSpan="2" Text="↑ ↓ Select   ·   Enter Paste   ·   Alt+1–9 Quick paste   ·   Ctrl+Enter Copy"
-                       FontSize="12" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+            <Image x:Name="ImagePreview" Width="72" Height="54" Stretch="Uniform" Visibility="Collapsed" AutomationProperties.Name="Selected image preview"/>
+            <TextBlock x:Name="Status" Grid.Column="1" VerticalAlignment="Center" Visibility="Collapsed" TextWrapping="Wrap"
+                       FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
         </Grid>
     </Grid>
 </Window>
