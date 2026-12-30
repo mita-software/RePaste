@@ -144,7 +144,9 @@ MainWindow::MainWindow() {
     Root().PointerCaptureLost([this](auto const&,Input::PointerRoutedEventArgs const& e){
         if(drag_pointer_&&e.Pointer().PointerId()==drag_pointer_.PointerId()){
             drag_pointer_=nullptr;
-            if(shown_&&section_!=8&&GetForegroundWindow()==hwnd_)Search().Focus(FocusState::Programmatic);
+            if(shown_&&GetForegroundWindow()==hwnd_){
+                if(section_==8)vault_.focus_search();else Search().Focus(FocusState::Programmatic);
+            }
         }
     });
     ClosePanelButton().Click([this](auto const&,auto const&){core::dismiss();});
@@ -253,7 +255,9 @@ void MainWindow::finish_drag(bool restore_focus){
     if(!drag_pointer_)return;
     auto pointer=drag_pointer_;drag_pointer_=nullptr;
     Root().ReleasePointerCapture(pointer);
-    if(restore_focus&&shown_&&section_!=8&&GetForegroundWindow()==hwnd_)Search().Focus(FocusState::Programmatic);
+    if(restore_focus&&shown_&&GetForegroundWindow()==hwnd_){
+        if(section_==8)vault_.focus_search();else Search().Focus(FocusState::Programmatic);
+    }
 }
 void MainWindow::hide_panel() {
     if(!shown_)return;
@@ -399,8 +403,12 @@ void MainWindow::key_down(Input::KeyRoutedEventArgs const& e) {
     const auto key=e.Key();
     const bool ctrl=held(VK_CONTROL),shift=held(VK_SHIFT),alt=held(VK_MENU);
     if(section_==8){
-        if(!vault_.busy()&&ctrl&&!alt&&key==VirtualKey::Tab){navigate_section(shift?-1:1);e.Handled(true);return;}
-        if(!vault_.busy()&&ctrl&&!shift&&!alt&&(key==VirtualKey::Left||key==VirtualKey::Right)){navigate_section(key==VirtualKey::Left?-1:1);e.Handled(true);return;}
+        if(vault_.browsing()&&!vault_.busy()&&ctrl&&!alt){
+            if(key==VirtualKey::Tab){navigate_section(shift?-1:1);e.Handled(true);return;}
+            if(!shift&&(key==VirtualKey::Left||key==VirtualKey::Right)){navigate_section(key==VirtualKey::Left?-1:1);e.Handled(true);return;}
+            const auto digit=static_cast<unsigned>(key);
+            if(!shift&&digit>=0x31&&digit<=0x39){numbered_section(digit-0x31);e.Handled(true);return;}
+        }
         if(vault_.handle_key(e))e.Handled(true);
         return;
     }
@@ -904,7 +912,7 @@ winrt::fire_and_forget MainWindow::create_backup(TextBlock status){
         dialog.Title(box_value(L"Create encrypted backup"));
         dialog.PrimaryButtonText(L"Choose file");dialog.CloseButtonText(L"Cancel");
         StackPanel panel;panel.Spacing(8);
-        TextBlock hint;hint.Text(L"Choose sections to include. Saved settings and saved prompts are used. Unlock Secrets first if protected. Choose a new file; existing backups are not overwritten.");
+        TextBlock hint;hint.Text(L"Choose sections to include. Saved settings and saved prompts are used. Protected Secrets require local authentication. Choose a new file; existing backups are not overwritten.");
         hint.TextWrapping(TextWrapping::Wrap);panel.Children().Append(hint);
         constexpr const wchar_t* labels[]{L"Clipboard history",L"Pinned items",L"AI Prompts and attachments",L"Secrets",L"Settings"};
         std::array<CheckBox,backup::count> checks;
@@ -954,8 +962,14 @@ winrt::fire_and_forget MainWindow::create_backup(TextBlock status){
         const std::filesystem::path path(raw);
         // Snapshot on the owner thread. Only independent copies go to the worker.
         backup::Archive archive;
-        if(selected[backup::secrets]&&!vault_.export_backup(archive.sections[backup::secrets])){
-            status.Text(L"Unlock Secrets in the vault first, then try again.");co_return;
+        if(selected[backup::secrets]){
+            if(!co_await vault_.authorize_backup(manager_.Content().as<FrameworkElement>().XamlRoot(),owner)){
+                status.Text(L"Secrets authorization cancelled or failed.");co_return;
+            }
+            if(exiting_||!settings_visible_){vault_.end_backup_access();co_return;}
+            if(!vault_.export_backup(archive.sections[backup::secrets])){
+                vault_.end_backup_access();status.Text(L"Could not export Secrets.");co_return;
+            }
         }
         backup::HistoryData clipboard;
         if(selected[backup::history]||selected[backup::pinned])clipboard.items=core::clipboard_items();
@@ -1054,8 +1068,14 @@ winrt::fire_and_forget MainWindow::restore_backup(TextBlock status){
         TextBlock note;note.Text(hstring(summary));note.TextWrapping(TextWrapping::Wrap);confirm.Content(note);
         if(co_await confirm.ShowAsync()!=ContentDialogResult::Primary||exiting_||!settings_visible_)co_return;
         backup::Bytes vault_file;
-        if(archive.has(backup::secrets)&&!vault_.stage_restore_backup(*prepared,vault_file)){
-            status.Text(L"Configure the required local vault protection and unlock Secrets before restoring.");co_return;
+        if(archive.has(backup::secrets)){
+            if(!co_await vault_.authorize_backup(manager_.Content().as<FrameworkElement>().XamlRoot(),owner)){
+                status.Text(L"Secrets authorization cancelled or failed.");co_return;
+            }
+            if(exiting_||!settings_visible_){vault_.end_backup_access();co_return;}
+            if(!vault_.stage_restore_backup(*prepared,vault_file)){
+                vault_.end_backup_access();status.Text(L"Configure the required local vault protection before restoring.");co_return;
+            }
         }
         if(!core::restore_and_exit(archive,*prepared,std::move(vault_file)))
             status.Text(L"Restore cannot preserve all existing and restored data within the clipboard limits. No data was changed.");
