@@ -121,6 +121,10 @@ private:
     int card_index(Windows::Foundation::IInspectable const& sender);
     void show_card_menu(int index,Microsoft::UI::Xaml::FrameworkElement const& anchor);
     void panel_message(hstring const& message);
+    Microsoft::UI::Xaml::Controls::Image preview_target_{nullptr};
+    Microsoft::UI::Xaml::Media::ImageSource preview_source_{nullptr};
+    void attach_card_preview(Microsoft::UI::Xaml::Controls::Image const& target);
+    void set_card_preview(Microsoft::UI::Xaml::Media::ImageSource const& source);
     void selection_changed();
     void key_down(Microsoft::UI::Xaml::Input::KeyRoutedEventArgs const& e);
     void key_up(Microsoft::UI::Xaml::Input::KeyRoutedEventArgs const& e);
