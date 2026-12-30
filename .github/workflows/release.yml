@@ -42,11 +42,9 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           New-Item -ItemType Directory -Path out -Force | Out-Null
-          Copy-Item build/windows-x64/Release/RePaste.exe out/RePaste.exe
-          Compress-Archive -Path build/winui/* -DestinationPath out/RePaste-WinUI.zip -Force
-          $hash = (Get-FileHash out/RePaste.exe -Algorithm SHA256).Hash.ToLowerInvariant()
-          "$hash  RePaste.exe" | Set-Content -Path out/SHA256SUMS.txt -Encoding ascii
-          "$((Get-FileHash out/RePaste-WinUI.zip -Algorithm SHA256).Hash.ToLowerInvariant())  RePaste-WinUI.zip" | Add-Content out/SHA256SUMS.txt -Encoding ascii
+          .\scripts\stage-release.ps1 -Mode Standard
+          Compress-Archive -Path build/release-stage/standard/* -DestinationPath out/RePaste-WinUI.zip -Force
+          "$((Get-FileHash out/RePaste-WinUI.zip -Algorithm SHA256).Hash.ToLowerInvariant())  RePaste-WinUI.zip" | Set-Content -Path out/SHA256SUMS.txt -Encoding ascii
       - name: Publish approved preview
         shell: pwsh
         env:
@@ -57,5 +55,5 @@ jobs:
           $existing = git ls-remote --tags origin "refs/tags/$tag"
           if ($LASTEXITCODE -ne 0) { throw 'Cannot check existing tag.' }
           if ($existing) { throw 'Preview tag already exists; do not overwrite an existing preview.' }
-          gh release create $tag out/RePaste.exe out/RePaste-WinUI.zip out/SHA256SUMS.txt --repo "$env:GITHUB_REPOSITORY" --target "$env:GITHUB_SHA" --title 'RePaste Phase 0 preview' --prerelease --latest=false --notes 'Unsigned development-only prototype for desktop validation. Text, HTML, RTF and supported image clipboard representations and pins persist locally with Windows DPAPI encryption. Experimental session-only Win+V replacement is opt-in in the tray. Pause monitoring before copying sensitive content. Ctrl+Alt+V opens the panel. Test in a disposable editor; copy/paste replaces system clipboard contents. WinUI ZIP integrates the same clipboard core. Exit the native app before launching RePastePreview.exe from the extracted folder. WinUI also provides encrypted text prompts and a Management window. Experimental Secrets vault for synthetic test data only; Windows Hello uses Passport KSP with enrollment self-test; device validation pending. Direct private field paste is available. No installer. Not a production release.'
+          gh release create $tag out/RePaste-WinUI.zip out/SHA256SUMS.txt --repo "$env:GITHUB_REPOSITORY" --target "$env:GITHUB_SHA" --title 'RePaste Phase 0 preview' --prerelease --latest=false --notes 'Unsigned development-only prototype for desktop validation. Text, HTML, RTF and supported image clipboard representations and pins persist locally with Windows DPAPI encryption. Experimental session-only Win+V replacement is opt-in in the tray. Pause monitoring before copying sensitive content. Ctrl+Alt+V opens the panel. Test in a disposable editor; copy/paste replaces system clipboard contents. Extract the complete WinUI ZIP and launch RePaste.exe. The native comparison build is not distributed. WinUI also provides encrypted text prompts and a Management window. Experimental Secrets vault for synthetic test data only; Windows Hello uses Passport KSP with enrollment self-test; device validation pending. Direct private field paste is available. No installer. Not a production release.'
           if ($LASTEXITCODE -ne 0) { throw 'Preview publication failed.' }

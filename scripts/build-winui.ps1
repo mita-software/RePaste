@@ -39,7 +39,7 @@ $msbuild = Join-Path $install 'MSBuild\Current\Bin\MSBuild.exe'
 if (!(Test-Path -LiteralPath $msbuild -PathType Leaf)) { throw "MSBuild not found: $msbuild" }
 
 $buildArgs = @($project, '/restore', '/m', '/p:Configuration=Release', '/p:Platform=x64')
-$output = Join-Path $root 'build\winui\RePastePreview.exe'
+$output = Join-Path $root 'build\winui\RePaste.exe'
 
 if ($Mode -eq 'Compatibility') {
     $toolset = Join-Path $install 'MSBuild\Microsoft\VC\v180\Platforms\x64\PlatformToolsets\v145\Toolset.props'
@@ -77,7 +77,7 @@ if ($Mode -eq 'Compatibility') {
     $nuget = Join-Path $compat 'nuget'
     $targets = Join-Path $PSScriptRoot 'msbuild\WinUI.Compatibility.targets'
     New-Item -ItemType Directory -Path $out, $obj, $gen, $nuget -Force | Out-Null
-    $output = Join-Path $out 'RePastePreview.exe'
+    $output = Join-Path $out 'RePaste.exe'
 
     Write-Host "Experimental compatibility build: v145, SDK $SdkVersion"
     $buildArgs += @(
