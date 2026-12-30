@@ -168,11 +168,10 @@ inline bool protect_local(SecretBytes& plain,const wchar_t* description,Bytes& r
     struct Release { DATA_BLOB& blob; ~Release(){LocalFree(blob.pbData);} } release{out};
     Bytes next(out.pbData,out.pbData+out.cbData);result.swap(next);return true;
 }
-inline std::unique_ptr<StagedFiles> stage_files(const Archive& archive,const Prepared& prepared,
-    const std::vector<Item>& current,const VaultStore* vault){
+inline std::unique_ptr<StagedFiles> stage_content_files(const Archive& archive,const Prepared& prepared,
+    const HistoryData* replacement){
     auto staged=std::make_unique<StagedFiles>();
     if(archive.has(history)||archive.has(pinned)){
-        auto replacement=prepare_history_replacement(archive,prepared,current);
         if(!replacement)return {};
         SecretBytes plain;
         auto encoded=HistoryStore::export_records(replacement->items);plain.swap(encoded);
@@ -183,6 +182,13 @@ inline std::unique_ptr<StagedFiles> stage_files(const Archive& archive,const Pre
         if(!PromptStore::export_records(prepared.prompt_items,prepared.categories,plain)||
             !protect_local(plain,L"RePaste prompts",staged->prompt_file))return {};
     }
+    return staged;
+}
+inline std::unique_ptr<StagedFiles> stage_files(const Archive& archive,const Prepared& prepared,
+    const std::vector<Item>& current,const VaultStore* vault){
+    auto replacement=prepare_history_replacement(archive,prepared,current);
+    auto staged=stage_content_files(archive,prepared,replacement.get());
+    if(!staged)return {};
     if(archive.has(secrets)&&(!vault||!vault->stage_restore_file(prepared.secret_items,
         prepared.vault_mode,prepared.vault_timeout,staged->vault_file)))return {};
     return staged;
