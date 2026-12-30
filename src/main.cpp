@@ -732,7 +732,8 @@ INT_PTR CALLBACK settings_proc(HWND hwnd,UINT msg,WPARAM wp,LPARAM) {
 }
 
 LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
-    if (taskbar_created && msg == taskbar_created) { add_tray(); return 0; }
+    if (taskbar_created && msg == taskbar_created) { if(!shutting_down)add_tray(); return 0; }
+    if(shutting_down&&(msg==tray_message||msg==winv_message||msg==WM_HOTKEY||msg==WM_CLIPBOARDUPDATE))return 0;
     switch (msg) {
     case WM_CREATE: {
         panel = hwnd;
@@ -1051,7 +1052,7 @@ bool restore_and_exit(const backup::Archive& archive,const backup::Prepared& pre
         result==backup::restore::Result::unchanged?
         L"Restore could not be completed. Your previous data was kept. Open RePaste again.":
         L"Restore was interrupted. Open RePaste again to resolve it before using your data.";
-    MessageBoxW(nullptr,message,L"RePaste",MB_OK|(result==backup::restore::Result::success?MB_ICONINFORMATION:MB_ICONERROR));
+    MessageBoxW(nullptr,message,L"RePaste",MB_OK|MB_TASKMODAL|(result==backup::restore::Result::success?MB_ICONINFORMATION:MB_ICONERROR));
     DestroyWindow(panel);return true;
 }
 bool paste(bool copy_only, bool plain) { return !shutting_down&&::use_selection(copy_only,plain); }
