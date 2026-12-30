@@ -1,7 +1,7 @@
 #pragma once
 #include "pch.h"
 #include <microsoft.ui.xaml.window.h>
-#include "../src/vault_store.hpp"
+#include "../src/backup_sections.hpp"
 #include "../src/frontend.hpp"
 #include "../src/search.hpp"
 
@@ -297,6 +297,23 @@ class VaultView {
         if(store_.mode()!=repaste::VaultMode::open)timer_.Start();
     }
 public:
+    bool export_backup(repaste::backup::SecretBytes& out){
+        if(!opened_){opened_=true;valid_=store_.open_local();}
+        if(!valid_)return false;
+        if(!store_.exists()){
+            repaste::backup::put(out,1);
+            repaste::backup::put(out,static_cast<DWORD>(repaste::VaultMode::open));
+            repaste::backup::put(out,60);
+            repaste::backup::put(out,0);
+            return true;
+        }
+        if(store_.mode()==repaste::VaultMode::open&&!store_.unlocked()){
+            if(!store_.unlock())return false;
+            const bool ok=repaste::backup::encode_secrets(store_,out);
+            store_.lock();return ok;
+        }
+        return ready()&&repaste::backup::encode_secrets(store_,out);
+    }
     void show(ElementTheme theme,repaste::frontend::PasteTarget destination){
         if(hello_busy_){if(window_)window_.Activate();return;}
         ++security_epoch_;store_.lock();recovered_=false;destination_=destination;
