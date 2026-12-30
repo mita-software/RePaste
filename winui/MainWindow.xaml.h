@@ -69,6 +69,20 @@ private:
     repaste::RecentKind selected_kind();
     uint64_t row_id();
     repaste::RecentKind plain_kind_{};
+    bool emoji_grid_{},emoji_loading_{};
+    Microsoft::UI::Xaml::Controls::ItemsPanelTemplate normal_items_panel_{nullptr};
+    Microsoft::UI::Xaml::DataTemplate normal_item_template_{nullptr};
+    Microsoft::UI::Xaml::Style normal_item_container_{nullptr};
+    struct EmojiTile {
+        uint64_t id{};
+        Microsoft::UI::Xaml::Media::Imaging::BitmapImage bitmap{nullptr};
+        std::vector<BYTE> png;
+    };
+    std::vector<EmojiTile> emoji_tiles_;
+    bool twemoji_grid() const;
+    void set_emoji_grid(bool enabled);
+    void update_emoji_tile(size_t index,Microsoft::UI::Xaml::FrameworkElement const& root);
+    winrt::fire_and_forget load_emoji_tiles();
     void render_extra();
     void sync_tabs();
     void reveal_active_tab();
