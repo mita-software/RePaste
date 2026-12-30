@@ -104,18 +104,32 @@ MainWindow::MainWindow() {
     SearchAll().Unchecked([this](auto const&,auto const&){if(!loading_)set_search_all(false);});
     EmojiSource().SelectionChanged([this](auto const&,auto const&){if(preference_loading_)return;const int i=EmojiSource().SelectedIndex();if(i<0||i>1)return;auto next=preferences_;next.emoji=static_cast<DWORD>(i);if(repaste::save_ui_preferences(next))preferences_=next;else{preference_loading_=true;EmojiSource().SelectedIndex(preferences_.emoji);preference_loading_=false;panel_message(L"Could not save preferences.");}if(shown_&&section_==4){clear_media();selection_changed();}});
     SettingsButton().Click([this](auto const&,auto const&){open_settings();});
-    DragArea().PointerPressed([this](auto const&,Input::PointerRoutedEventArgs const& e){
-        if(drag_pointer_||!e.GetCurrentPoint(DragArea()).Properties().IsLeftButtonPressed())return;
+    Root().AddHandler(UIElement::PointerPressedEvent(),Input::PointerEventHandler([this](auto const&,Input::PointerRoutedEventArgs const& e){
+        if(!shown_||drag_pointer_||!e.GetCurrentPoint(Root()).Properties().IsLeftButtonPressed())return;
+        // The whole header, gaps between tabs and search controls, and the
+        // outer empty padding are draggable; actual controls remain interactive.
+        const auto source=e.OriginalSource().try_as<DependencyObject>();
+        if(!source)return;
+        for(auto node=source;node;node=Media::VisualTreeHelper::GetParent(node)){
+            if(node.try_as<Primitives::ButtonBase>()||node.try_as<TextBox>()||
+                node.try_as<ComboBox>()||node.try_as<Primitives::ScrollBar>()||
+                node.try_as<ListViewItem>()||node==Items().as<DependencyObject>())return;
+            if(node==Root().as<DependencyObject>())break;
+        }
+        const auto point=e.GetCurrentPoint(Root()).Position();
+        const auto search_bottom=Search().TransformToVisual(Root()).TransformPoint(
+            Windows::Foundation::Point{0,static_cast<float>(Search().ActualHeight())});
+        if(point.Y>search_bottom.Y&&source!=Root().as<DependencyObject>())return;
         POINT cursor{};RECT window{};
-        if(!GetCursorPos(&cursor)||!GetWindowRect(hwnd_,&window)||!DragArea().CapturePointer(e.Pointer()))return;
+        if(!GetCursorPos(&cursor)||!GetWindowRect(hwnd_,&window)||!Root().CapturePointer(e.Pointer()))return;
         drag_offset_={cursor.x-window.left,cursor.y-window.top};
         drag_pointer_=e.Pointer();
         e.Handled(true);
-    });
-    DragArea().PointerMoved([this](auto const&,Input::PointerRoutedEventArgs const& e){
+    }),true);
+    Root().PointerMoved([this](auto const&,Input::PointerRoutedEventArgs const& e){
         if(!drag_pointer_||e.Pointer().PointerId()!=drag_pointer_.PointerId())return;
-        if(!e.GetCurrentPoint(DragArea()).Properties().IsLeftButtonPressed()){
-            auto pointer=drag_pointer_;drag_pointer_=nullptr;DragArea().ReleasePointerCapture(pointer);return;
+        if(!e.GetCurrentPoint(Root()).Properties().IsLeftButtonPressed()){
+            finish_drag(true);e.Handled(true);return;
         }
         POINT cursor{};RECT window{};
         if(GetCursorPos(&cursor)&&GetWindowRect(hwnd_,&window)){
@@ -127,14 +141,15 @@ MainWindow::MainWindow() {
     });
     const auto end_drag=[this](auto const&,Input::PointerRoutedEventArgs const& e){
         if(!drag_pointer_||e.Pointer().PointerId()!=drag_pointer_.PointerId())return;
-        auto pointer=drag_pointer_;drag_pointer_=nullptr;
-        DragArea().ReleasePointerCapture(pointer);
-        e.Handled(true);
+        e.Handled(true);finish_drag(true);
     };
-    DragArea().PointerReleased(end_drag);
-    DragArea().PointerCanceled(end_drag);
-    DragArea().PointerCaptureLost([this](auto const&,Input::PointerRoutedEventArgs const& e){
-        if(drag_pointer_&&e.Pointer().PointerId()==drag_pointer_.PointerId())drag_pointer_=nullptr;
+    Root().PointerReleased(end_drag);
+    Root().PointerCanceled(end_drag);
+    Root().PointerCaptureLost([this](auto const&,Input::PointerRoutedEventArgs const& e){
+        if(drag_pointer_&&e.Pointer().PointerId()==drag_pointer_.PointerId()){
+            drag_pointer_=nullptr;
+            if(shown_&&GetForegroundWindow()==hwnd_)Search().Focus(FocusState::Programmatic);
+        }
     });
     ClosePanelButton().Click([this](auto const&,auto const&){core::dismiss();});
     SecretsButton().Click([this](auto const&,auto const&){show_secrets();});
@@ -235,9 +250,15 @@ void MainWindow::activate_panel() {
     reveal_active_tab();
     thumbnail_ready();
 }
+void MainWindow::finish_drag(bool restore_focus){
+    if(!drag_pointer_)return;
+    auto pointer=drag_pointer_;drag_pointer_=nullptr;
+    Root().ReleasePointerCapture(pointer);
+    if(restore_focus&&shown_&&GetForegroundWindow()==hwnd_)Search().Focus(FocusState::Programmatic);
+}
 void MainWindow::hide_panel() {
     if(!shown_)return;
-    if(drag_pointer_){auto pointer=drag_pointer_;drag_pointer_=nullptr;DragArea().ReleasePointerCapture(pointer);}
+    finish_drag(false);
     if(card_menu_)card_menu_.Hide();
     core::remember_size();
     panel_message(L"");
@@ -368,11 +389,11 @@ void MainWindow::key_down(Input::KeyRoutedEventArgs const& e) {
     const auto key=e.Key();
     const bool ctrl=held(VK_CONTROL),shift=held(VK_SHIFT),alt=held(VK_MENU);
     const auto focused=Input::FocusManager::GetFocusedElement(Root().XamlRoot());
-    bool in_search=false,in_panel=false,in_combo=false;
+    bool in_search=false,in_combo=false;
     for(auto node=focused.try_as<DependencyObject>();node;node=Media::VisualTreeHelper::GetParent(node)){
         if(node==Search().as<DependencyObject>())in_search=true;
         if(node.try_as<ComboBox>())in_combo=true;
-        if(node==Root().as<DependencyObject>()){in_panel=true;break;}
+        if(node==Root().as<DependencyObject>())break;
     }
     const int focused_row=card_index(focused);
     const bool in_list=(Items().FocusState()!=FocusState::Unfocused||focused_row>=0)&&!focused.try_as<Button>();
@@ -393,6 +414,7 @@ void MainWindow::key_down(Input::KeyRoutedEventArgs const& e) {
         if(!Search().Text().empty())Search().Text(L"");else core::dismiss();
     } else if(key==VirtualKey::F&&ctrl)Search().Focus(FocusState::Programmatic);
     else if(key==VirtualKey::Tab&&ctrl)navigate_section(shift?-1:1);
+    else if(ctrl&&!shift&&!alt&&!in_combo&&(key==VirtualKey::Left||key==VirtualKey::Right))navigate_section(key==VirtualKey::Left?-1:1);
     else if(ctrl&&static_cast<unsigned>(key)>=0x31&&static_cast<unsigned>(key)<=0x39)numbered_section(static_cast<unsigned>(key)-0x31);
     else if(key==VirtualKey::F10&&shift){
         const auto index=focused_row>=0?focused_row:Items().SelectedIndex();
@@ -406,7 +428,7 @@ void MainWindow::key_down(Input::KeyRoutedEventArgs const& e) {
     else if(key==VirtualKey::Enter&&in_search&&!search_all_&&section_==7&&!ctrl&&!shift) {search_online();}
     else if(key==VirtualKey::Enter&&(in_search||in_list)) {
         if(shift&&!ctrl){plain_id_=row_id();plain_kind_=selected_kind();}else transfer(ctrl);
-    } else if(in_panel&&!in_combo&&!ctrl&&!alt&&!shift&&(key==VirtualKey::Up||key==VirtualKey::Down)&&!visible_.empty()) {
+    } else if(!in_combo&&!ctrl&&!alt&&!shift&&(key==VirtualKey::Up||key==VirtualKey::Down)&&!visible_.empty()) {
         const int next=std::clamp(Items().SelectedIndex()+(key==VirtualKey::Up?-1:1),0,static_cast<int>(visible_.size())-1);
         Items().SelectedIndex(next);Items().ScrollIntoView(Items().SelectedItem());
     } else return;
