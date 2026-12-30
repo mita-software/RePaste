@@ -105,12 +105,36 @@ MainWindow::MainWindow() {
     EmojiSource().SelectionChanged([this](auto const&,auto const&){if(preference_loading_)return;const int i=EmojiSource().SelectedIndex();if(i<0||i>1)return;auto next=preferences_;next.emoji=static_cast<DWORD>(i);if(repaste::save_ui_preferences(next))preferences_=next;else{preference_loading_=true;EmojiSource().SelectedIndex(preferences_.emoji);preference_loading_=false;panel_message(L"Could not save preferences.");}if(shown_&&section_==4){clear_media();selection_changed();}});
     SettingsButton().Click([this](auto const&,auto const&){open_settings();});
     DragArea().PointerPressed([this](auto const&,Input::PointerRoutedEventArgs const& e){
-        if(!e.GetCurrentPoint(DragArea()).Properties().IsLeftButtonPressed())return;
+        if(drag_pointer_||!e.GetCurrentPoint(DragArea()).Properties().IsLeftButtonPressed())return;
+        POINT cursor{};RECT window{};
+        if(!GetCursorPos(&cursor)||!GetWindowRect(hwnd_,&window)||!DragArea().CapturePointer(e.Pointer()))return;
+        drag_offset_={cursor.x-window.left,cursor.y-window.top};
+        drag_pointer_=e.Pointer();
         e.Handled(true);
-        POINT cursor{};
-        GetCursorPos(&cursor);
-        ReleaseCapture();
-        SendMessageW(hwnd_,WM_NCLBUTTONDOWN,HTCAPTION,MAKELPARAM(cursor.x,cursor.y));
+    });
+    DragArea().PointerMoved([this](auto const&,Input::PointerRoutedEventArgs const& e){
+        if(!drag_pointer_||e.Pointer().PointerId()!=drag_pointer_.PointerId())return;
+        if(!e.GetCurrentPoint(DragArea()).Properties().IsLeftButtonPressed()){
+            auto pointer=drag_pointer_;drag_pointer_=nullptr;DragArea().ReleasePointerCapture(pointer);return;
+        }
+        POINT cursor{};RECT window{};
+        if(GetCursorPos(&cursor)&&GetWindowRect(hwnd_,&window)){
+            const int x=cursor.x-drag_offset_.x,y=cursor.y-drag_offset_.y;
+            if(x!=window.left||y!=window.top)
+                SetWindowPos(hwnd_,nullptr,x,y,0,0,SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE);
+        }
+        e.Handled(true);
+    });
+    const auto end_drag=[this](auto const&,Input::PointerRoutedEventArgs const& e){
+        if(!drag_pointer_||e.Pointer().PointerId()!=drag_pointer_.PointerId())return;
+        auto pointer=drag_pointer_;drag_pointer_=nullptr;
+        DragArea().ReleasePointerCapture(pointer);
+        e.Handled(true);
+    };
+    DragArea().PointerReleased(end_drag);
+    DragArea().PointerCanceled(end_drag);
+    DragArea().PointerCaptureLost([this](auto const&,Input::PointerRoutedEventArgs const& e){
+        if(drag_pointer_&&e.Pointer().PointerId()==drag_pointer_.PointerId())drag_pointer_=nullptr;
     });
     ClosePanelButton().Click([this](auto const&,auto const&){core::dismiss();});
     SecretsButton().Click([this](auto const&,auto const&){show_secrets();});
@@ -213,6 +237,7 @@ void MainWindow::activate_panel() {
 }
 void MainWindow::hide_panel() {
     if(!shown_)return;
+    if(drag_pointer_){auto pointer=drag_pointer_;drag_pointer_=nullptr;DragArea().ReleasePointerCapture(pointer);}
     if(card_menu_)card_menu_.Hide();
     core::remember_size();
     panel_message(L"");
