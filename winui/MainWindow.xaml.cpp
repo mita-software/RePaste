@@ -67,9 +67,6 @@ static void round_quick_panel(HWND hwnd){
 }
 MainWindow::MainWindow() {
     InitializeComponent();
-    normal_items_panel_=Items().ItemsPanel();
-    normal_item_template_=Items().ItemTemplate();
-    normal_item_container_=Items().ItemContainerStyle();
     Title(L"RePaste");
     static_cast<Window>(*this).as<IWindowNative>()->get_WindowHandle(&hwnd_);
     AppWindow().IsShownInSwitchers(false);
@@ -162,8 +159,12 @@ MainWindow::MainWindow() {
     });
     ClosePanelButton().Click([this](auto const&,auto const&){core::dismiss();});
     SecretsButton().Click([this](auto const&,auto const&){show_secrets();});
-    Items().SelectionChanged([this](auto const&,auto const&){if(!loading_)selection_changed();});
-    Items().ContainerContentChanging([this](auto const&,ContainerContentChangingEventArgs const& args){
+    for(const auto& view:{Items().as<ListViewBase>(),EmojiItems().as<ListViewBase>()}){
+    view.SelectionChanged([this](Windows::Foundation::IInspectable const& sender,auto const&){
+        if(!loading_&&sender.try_as<ListViewBase>()==result_list())selection_changed();
+    });
+    view.ContainerContentChanging([this](Windows::Foundation::IInspectable const& sender,ContainerContentChangingEventArgs const& args){
+        if(sender.try_as<ListViewBase>()!=result_list())return;
         const auto root=args.ItemContainer().ContentTemplateRoot().try_as<FrameworkElement>();
         if(!root)return;
         const auto preview=root.FindName(L"CardPreview").try_as<Image>();
@@ -175,7 +176,7 @@ MainWindow::MainWindow() {
         const int index=args.ItemIndex();
         if(index<0||static_cast<size_t>(index)>=kinds_.size())return;
         if(auto outline=root.FindName(L"CardSelectionBorder").try_as<Border>())
-            outline.Visibility(index==Items().SelectedIndex()?Visibility::Visible:Visibility::Collapsed);
+            outline.Visibility(index==result_list().SelectedIndex()?Visibility::Visible:Visibility::Collapsed);
         if(emoji_grid_){
             update_emoji_tile(size_t(index),root);
             if(!loading_)load_emoji_tiles();
@@ -187,7 +188,7 @@ MainWindow::MainWindow() {
         }
         if(preview&&!loading_&&shown_){
             if(kinds_[size_t(index)]==repaste::RecentKind::clipboard)update_card_thumbnail(size_t(index),preview);
-            else if(index==Items().SelectedIndex()&&preview_source_&&media_id_==row_id())attach_card_preview(preview);
+            else if(index==result_list().SelectedIndex()&&preview_source_&&media_id_==row_id())attach_card_preview(preview);
         }
         const auto pin=root.FindName(L"CardPin").try_as<Button>();
         const auto icon=root.FindName(L"CardPinIcon").try_as<FontIcon>();
@@ -199,6 +200,7 @@ MainWindow::MainWindow() {
         Automation::AutomationProperties::SetName(pin,action);
         ToolTipService::SetToolTip(pin,box_value(action));
     });
+    }
     Root().PreviewKeyDown([this](auto const&,auto const& e){key_down(e);});
     Root().PreviewKeyUp([this](auto const&,auto const& e){key_up(e);});
     Activated([this](auto const&,auto const& e){
@@ -212,10 +214,10 @@ MainWindow::MainWindow() {
     });
 }
 uint64_t MainWindow::selection() { return is_clipboard_selection()?row_id():0; }
-repaste::RecentKind MainWindow::selected_kind(){const int i=Items().SelectedIndex();return i>=0&&size_t(i)<kinds_.size()?kinds_[size_t(i)]:repaste::RecentKind{};}
+repaste::RecentKind MainWindow::selected_kind(){const int i=result_list().SelectedIndex();return i>=0&&size_t(i)<kinds_.size()?kinds_[size_t(i)]:repaste::RecentKind{};}
 bool MainWindow::is_clipboard_selection(){return selected_kind()==repaste::RecentKind::clipboard;}
 uint64_t MainWindow::row_id() {
-    const int i=Items().SelectedIndex();
+    const int i=result_list().SelectedIndex();
     return i>=0 && size_t(i)<visible_.size()?visible_[size_t(i)]:0;
 }
 void MainWindow::render(const std::vector<repaste::Item>& history,bool pinned,uint64_t preferred) {
@@ -227,7 +229,7 @@ void MainWindow::render(const std::vector<repaste::Item>& history,bool pinned,ui
     loading_=true;
     pinned_=pinned;
     section_=pinned?1:0;sync_tabs();
-    auto list=Items().Items();++results_epoch_;list.Clear();visible_.clear();pins_.clear();kinds_.clear();
+    auto list=result_list().Items();++results_epoch_;list.Clear();visible_.clear();pins_.clear();kinds_.clear();
     const std::wstring q=Search().Text().c_str();
     int selected=0;
     for(const auto& item:history) {
@@ -242,7 +244,7 @@ void MainWindow::render(const std::vector<repaste::Item>& history,bool pinned,ui
         if(item.id==preferred)selected=static_cast<int>(visible_.size());
         visible_.push_back(item.id);pins_.push_back(item.pinned);kinds_.push_back(repaste::RecentKind::clipboard);list.Append(box_value(hstring(label)));
     }
-    if(!visible_.empty())Items().SelectedIndex(selected);
+    if(!visible_.empty())result_list().SelectedIndex(selected);
     EmptyState().Text(L"No items. Copy something or change the search.");
     EmptyState().Visibility(visible_.empty()?Visibility::Visible:Visibility::Collapsed);
     loading_=false;selection_changed();
@@ -286,7 +288,7 @@ void MainWindow::hide_panel() {
     SecretsHost().Visibility(Visibility::Collapsed);SearchRow().Visibility(Visibility::Visible);ResultsRow().Visibility(Visibility::Visible);
     loading_=true;SearchAll().IsChecked(box_value(false).as<Windows::Foundation::IReference<bool>>());loading_=false;
     AppWindow().Hide();
-    loading_=true;++results_epoch_;Items().Items().Clear();visible_.clear();pins_.clear();kinds_.clear();Search().Text(L"");loading_=false;
+    loading_=true;++results_epoch_;result_list().Items().Clear();visible_.clear();pins_.clear();kinds_.clear();Search().Text(L"");loading_=false;
     set_card_preview(nullptr);
     // Keep successfully downloaded public artwork across panel openings.
     std::erase_if(emoji_tiles_,[](const auto& entry){return !entry.bitmap;});
@@ -296,8 +298,8 @@ void MainWindow::exit_app() { exiting_=true; vault_.close(); recent_.stop(); att
 int MainWindow::card_index(Windows::Foundation::IInspectable const& sender){
     auto element=sender.try_as<DependencyObject>();
     while(element){
-        if(auto container=element.try_as<ListViewItem>()){
-            return Items().IndexFromContainer(container);
+        if(element.try_as<ListViewItem>()||element.try_as<GridViewItem>()){
+            return result_list().IndexFromContainer(element);
         }
         element=Media::VisualTreeHelper::GetParent(element);
     }
@@ -307,12 +309,12 @@ void MainWindow::card_tapped(Windows::Foundation::IInspectable const& sender,Inp
     e.Handled(true);
     const int index=card_index(sender);
     if(!shown_||index<0||size_t(index)>=visible_.size())return;
-    Items().SelectedIndex(index);transfer();
+    result_list().SelectedIndex(index);transfer();
 }
 void MainWindow::card_pin(Windows::Foundation::IInspectable const& sender,RoutedEventArgs const&){
     const int index=card_index(sender);
     if(!shown_||index<0||size_t(index)>=kinds_.size()||kinds_[size_t(index)]!=repaste::RecentKind::clipboard)return;
-    Items().SelectedIndex(index);core::pin();
+    result_list().SelectedIndex(index);core::pin();
 }
 void MainWindow::card_more(Windows::Foundation::IInspectable const& sender,RoutedEventArgs const&){
     show_card_menu(card_index(sender),sender.as<FrameworkElement>());
@@ -323,7 +325,7 @@ void MainWindow::card_context(Windows::Foundation::IInspectable const& sender,In
 }
 void MainWindow::show_card_menu(int index,FrameworkElement const& anchor){
     if(!shown_||index<0||size_t(index)>=visible_.size())return;
-    Items().SelectedIndex(index);
+    result_list().SelectedIndex(index);
     if(card_menu_)card_menu_.Hide();
     card_menu_=MenuFlyout();
     const auto epoch=results_epoch_;
@@ -331,7 +333,7 @@ void MainWindow::show_card_menu(int index,FrameworkElement const& anchor){
         MenuFlyoutItem item;item.Text(title);
         item.Click([this,index,epoch,action](auto const&,auto const&){
             if(!shown_||epoch!=results_epoch_||size_t(index)>=visible_.size())return;
-            Items().SelectedIndex(index);action();
+            result_list().SelectedIndex(index);action();
         });
         card_menu_.Items().Append(item);
     };
@@ -376,8 +378,8 @@ void MainWindow::attach_card_preview(Image const& target){
 void MainWindow::set_card_preview(Media::ImageSource const& source){
     preview_source_=source;
     Image target{nullptr};
-    if(preview_source_&&Items().SelectedIndex()>=0){
-        if(auto container=Items().ContainerFromIndex(Items().SelectedIndex()).try_as<ListViewItem>())
+    if(preview_source_&&result_list().SelectedIndex()>=0){
+        if(auto container=result_list().ContainerFromIndex(result_list().SelectedIndex()).try_as<ContentControl>())
             if(auto root=container.ContentTemplateRoot().try_as<FrameworkElement>())
                 target=root.FindName(L"CardPreview").try_as<Image>();
     }
@@ -404,10 +406,10 @@ void MainWindow::thumbnail_ready(){
     // Only realized containers request work. The existing worker processes one
     // image at a time and calls this method again when that image is ready.
     for(size_t i=0;i<visible_.size();++i){
-        if(auto container=Items().ContainerFromIndex(static_cast<int>(i)).try_as<ListViewItem>()){
+        if(auto container=result_list().ContainerFromIndex(static_cast<int>(i)).try_as<ContentControl>()){
             if(auto root=container.ContentTemplateRoot().try_as<FrameworkElement>()){
                 if(auto outline=root.FindName(L"CardSelectionBorder").try_as<Border>())
-                    outline.Visibility(static_cast<int>(i)==Items().SelectedIndex()?Visibility::Visible:Visibility::Collapsed);
+                    outline.Visibility(static_cast<int>(i)==result_list().SelectedIndex()?Visibility::Visible:Visibility::Collapsed);
                 if(emoji_grid_)update_emoji_tile(i,root);
                 else if(kinds_[i]==repaste::RecentKind::clipboard)
                     if(auto preview=root.FindName(L"CardPreview").try_as<Image>())
@@ -440,15 +442,15 @@ void MainWindow::key_down(Input::KeyRoutedEventArgs const& e) {
         if(node==Root().as<DependencyObject>())break;
     }
     const int focused_row=card_index(focused);
-    const bool in_list=(Items().FocusState()!=FocusState::Unfocused||focused_row>=0)&&!focused.try_as<Button>();
+    const bool in_list=(result_list().FocusState()!=FocusState::Unfocused||focused_row>=0)&&!focused.try_as<Button>();
     if(key!=VirtualKey::Enter && key!=VirtualKey::Shift)plain_id_=0;
     const auto digit=static_cast<unsigned>(key);
     if(alt&&!ctrl&&!shift&&(in_search||in_list)&&digit>=0x31&&digit<=0x39){
         numbered_id_=0;
         const auto index=static_cast<size_t>(digit-0x31);
         if(index<visible_.size()){
-            Items().SelectedIndex(static_cast<int>(index));
-            Items().ScrollIntoView(Items().SelectedItem());
+            result_list().SelectedIndex(static_cast<int>(index));
+            result_list().ScrollIntoView(result_list().SelectedItem());
             numbered_id_=row_id();numbered_kind_=selected_kind();numbered_section_=section_;numbered_all_=search_all_;
         }
         e.Handled(true);return;
@@ -461,10 +463,10 @@ void MainWindow::key_down(Input::KeyRoutedEventArgs const& e) {
     else if(ctrl&&!shift&&!alt&&!in_combo&&(key==VirtualKey::Left||key==VirtualKey::Right))navigate_section(key==VirtualKey::Left?-1:1);
     else if(ctrl&&static_cast<unsigned>(key)>=0x31&&static_cast<unsigned>(key)<=0x39)numbered_section(static_cast<unsigned>(key)-0x31);
     else if(key==VirtualKey::F10&&shift){
-        const auto index=focused_row>=0?focused_row:Items().SelectedIndex();
+        const auto index=focused_row>=0?focused_row:result_list().SelectedIndex();
         if(index>=0){
-            auto anchor=Items().ContainerFromIndex(index).try_as<FrameworkElement>();
-            show_card_menu(index,anchor?anchor:Items().as<FrameworkElement>());
+            auto anchor=result_list().ContainerFromIndex(index).try_as<FrameworkElement>();
+            show_card_menu(index,anchor?anchor:result_list().as<FrameworkElement>());
         }
     }
     else if(key==VirtualKey::P&&ctrl&&is_clipboard_selection())core::pin();
@@ -477,13 +479,13 @@ void MainWindow::key_down(Input::KeyRoutedEventArgs const& e) {
          (emoji_grid_&&(!in_search||Search().Text().empty())&&(key==VirtualKey::Left||key==VirtualKey::Right)))) {
         int columns=1;
         if(emoji_grid_){
-            if(auto panel=Items().ItemsPanelRoot().try_as<ItemsWrapGrid>())
+            if(auto panel=result_list().ItemsPanelRoot().try_as<ItemsWrapGrid>())
                 columns=std::max(1,static_cast<int>(panel.ActualWidth()/56));
-            else columns=std::max(1,static_cast<int>((Items().ActualWidth()-16)/56));
+            else columns=std::max(1,static_cast<int>((result_list().ActualWidth()-16)/56));
         }
         const int delta=key==VirtualKey::Up?-columns:key==VirtualKey::Down?columns:key==VirtualKey::Left?-1:1;
-        const int next=std::clamp(Items().SelectedIndex()+delta,0,static_cast<int>(visible_.size())-1);
-        Items().SelectedIndex(next);Items().ScrollIntoView(Items().SelectedItem());
+        const int next=std::clamp(result_list().SelectedIndex()+delta,0,static_cast<int>(visible_.size())-1);
+        result_list().SelectedIndex(next);result_list().ScrollIntoView(result_list().SelectedItem());
     } else return;
     e.Handled(true);
 }
@@ -526,7 +528,7 @@ void MainWindow::render_prompts(uint64_t preferred) {
     if(loading_)return;
     loading_=true;
     sync_tabs();
-    auto list=Items().Items();++results_epoch_;list.Clear();visible_.clear();pins_.clear();kinds_.clear();
+    auto list=result_list().Items();++results_epoch_;list.Clear();visible_.clear();pins_.clear();kinds_.clear();
     const bool ok=ensure_prompts();const std::wstring q=Search().Text().c_str();
     int selected=0;
     if(ok)for(const auto& p:prompts_){
@@ -538,7 +540,7 @@ void MainWindow::render_prompts(uint64_t preferred) {
         if(p.id==preferred)selected=static_cast<int>(visible_.size());
         visible_.push_back(p.id);pins_.push_back(false);kinds_.push_back(repaste::RecentKind::prompt);list.Append(box_value(hstring(label)));
     }
-    if(!visible_.empty())Items().SelectedIndex(selected);
+    if(!visible_.empty())result_list().SelectedIndex(selected);
     EmptyState().Text(ok?L"No prompts. Use Manage to create one.":L"Encrypted prompts unavailable. Existing data preserved.");
     EmptyState().Visibility(visible_.empty()?Visibility::Visible:Visibility::Collapsed);
     panel_message(L"");
@@ -567,15 +569,17 @@ void MainWindow::sync_tabs(){
 bool MainWindow::twemoji_grid() const{
     return emoji_grid_&&section_==4&&!search_all_&&preferences_.emoji==1;
 }
+ListViewBase MainWindow::result_list(){
+    return emoji_grid_?EmojiItems().as<ListViewBase>():Items().as<ListViewBase>();
+}
 void MainWindow::set_emoji_grid(bool enabled){
     if(emoji_grid_==enabled)return;
+    // Both controls have their own fixed container type and virtualized layout.
+    // Clear the outgoing rows before switching the active selection model.
+    result_list().Items().Clear();
     emoji_grid_=enabled;
-    const auto resources=Root().Resources();
-    Items().Items().Clear();
-    Items().ItemTemplate(enabled?resources.Lookup(box_value(L"EmojiItemTemplate")).as<DataTemplate>():normal_item_template_);
-    Items().ItemContainerStyle(enabled?resources.Lookup(box_value(L"EmojiItemContainer")).as<Style>():normal_item_container_);
-    Items().ItemsPanel(enabled?resources.Lookup(box_value(L"EmojiItemsPanel")).as<ItemsPanelTemplate>():normal_items_panel_);
-    Items().Padding(enabled?Thickness{0,0,16,0}:Thickness{0,0,0,0});
+    Items().Visibility(enabled?Visibility::Collapsed:Visibility::Visible);
+    EmojiItems().Visibility(enabled?Visibility::Visible:Visibility::Collapsed);
 }
 void MainWindow::update_emoji_tile(size_t index,FrameworkElement const& root){
     if(!emoji_grid_||index>=visible_.size())return;
@@ -607,7 +611,7 @@ winrt::fire_and_forget MainWindow::load_emoji_tiles(){
     while(shown_&&!exiting_&&twemoji_grid()){
         uint64_t id=0;
         for(size_t i=0;i<visible_.size();++i){
-            if(!Items().ContainerFromIndex(static_cast<int>(i)))continue;
+            if(!result_list().ContainerFromIndex(static_cast<int>(i)))continue;
             const auto candidate=visible_[i];
             if(std::none_of(emoji_tiles_.begin(),emoji_tiles_.end(),[=](const auto& entry){return entry.id==candidate;})){id=candidate;break;}
         }
@@ -638,7 +642,7 @@ winrt::fire_and_forget MainWindow::load_emoji_tiles(){
         if(epoch!=results_epoch_)continue;
         emoji_tiles_.push_back(std::move(entry));
         for(size_t i=0;i<visible_.size();++i)if(visible_[i]==id)
-            if(auto container=Items().ContainerFromIndex(static_cast<int>(i)).try_as<ListViewItem>())
+            if(auto container=result_list().ContainerFromIndex(static_cast<int>(i)).try_as<ContentControl>())
                 if(auto root=container.ContentTemplateRoot().try_as<FrameworkElement>())update_emoji_tile(i,root);
     }
 }
@@ -651,7 +655,7 @@ void MainWindow::sync_emoji_categories(){
 void MainWindow::render_extra(){
     if(loading_)return;
     loading_=true;sync_tabs();
-    auto list=Items().Items();++results_epoch_;list.Clear();visible_.clear();pins_.clear();kinds_.clear();
+    auto list=result_list().Items();++results_epoch_;list.Clear();visible_.clear();pins_.clear();kinds_.clear();
     const std::wstring q=Search().Text().c_str();
     using repaste::RecentKind;
     auto add=[&](RecentKind kind,uint64_t id,bool pinned,const std::wstring& label){
@@ -691,7 +695,7 @@ void MainWindow::render_extra(){
                     add_character(ch);
         }
     }
-    if(!visible_.empty())Items().SelectedIndex(0);
+    if(!visible_.empty())result_list().SelectedIndex(0);
     EmptyState().Text(section_==3?L"No recent items. Use content from RePaste first.":
         emoji_grid_&&emoji_category_==1?L"No recent emoji.":L"No matching characters.");
     EmptyState().Visibility(visible_.empty()?Visibility::Visible:Visibility::Collapsed);
@@ -709,7 +713,7 @@ void MainWindow::render_all(){
     if(loading_)return;
     const auto old_id=row_id();const auto old_kind=selected_kind();
     loading_=true;sync_tabs();
-    auto list=Items().Items();++results_epoch_;list.Clear();visible_.clear();pins_.clear();kinds_.clear();
+    auto list=result_list().Items();++results_epoch_;list.Clear();visible_.clear();pins_.clear();kinds_.clear();
     using repaste::RecentKind;
     const std::wstring q=Search().Text().c_str();
     int selected=0;
@@ -739,7 +743,7 @@ void MainWindow::render_all(){
             }
         }
     }
-    if(!visible_.empty())Items().SelectedIndex(selected);
+    if(!visible_.empty())result_list().SelectedIndex(selected);
     EmptyState().Text(q.empty()?L"Type to search local content. Secrets and online media are excluded.":L"No matching local content.");
     EmptyState().Visibility(visible_.empty()?Visibility::Visible:Visibility::Collapsed);
     panel_message(prompts_available?L"":L"Prompts unavailable");
@@ -770,11 +774,11 @@ void MainWindow::clear_media(){
 void MainWindow::render_gifs(){
     if(loading_)return;
     const auto previous=row_id();
-    loading_=true;sync_tabs();auto list=Items().Items();++results_epoch_;list.Clear();visible_.clear();pins_.clear();kinds_.clear();
+    loading_=true;sync_tabs();auto list=result_list().Items();++results_epoch_;list.Clear();visible_.clear();pins_.clear();kinds_.clear();
     for(size_t i=0;i<gifs_.size();++i){
         visible_.push_back(i+1);pins_.push_back(false);kinds_.push_back(repaste::RecentKind{});list.Append(box_value(hstring(gifs_[i].title)));
     }
-    if(!gifs_.empty())Items().SelectedIndex(previous&&previous<=gifs_.size()?static_cast<int>(previous-1):0);
+    if(!gifs_.empty())result_list().SelectedIndex(previous&&previous<=gifs_.size()?static_cast<int>(previous-1):0);
     EmptyState().Text(L"Search Wikimedia Commons. Only public-domain and CC0 GIFs are shown.");
     EmptyState().Visibility(gifs_.empty()?Visibility::Visible:Visibility::Collapsed);
     if(!online_busy_)panel_message(L"");
@@ -880,7 +884,7 @@ void MainWindow::show_secrets(std::wstring pending){
     if(card_menu_)card_menu_.Hide();
     clear_media();gifs_.clear();search_all_=false;section_=8;prompt_section_=false;plain_id_=numbered_id_=0;
     loading_=true;++results_epoch_;
-    Items().Items().Clear();visible_.clear();pins_.clear();kinds_.clear();Search().Text(L"");
+    result_list().Items().Clear();visible_.clear();pins_.clear();kinds_.clear();Search().Text(L"");
     SearchAll().IsChecked(box_value(false).as<Windows::Foundation::IReference<bool>>());
     loading_=false;panel_message(L"");sync_tabs();
     SearchRow().Visibility(Visibility::Collapsed);ResultsRow().Visibility(Visibility::Collapsed);
