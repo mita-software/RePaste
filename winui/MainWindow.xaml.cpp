@@ -178,14 +178,12 @@ void MainWindow::card_tapped(Windows::Foundation::IInspectable const& sender,Inp
     if(!shown_||index<0||size_t(index)>=visible_.size())return;
     Items().SelectedIndex(index);transfer();
 }
-void MainWindow::card_pin(Windows::Foundation::IInspectable const& sender,RoutedEventArgs const& e){
-    e.Handled(true);
+void MainWindow::card_pin(Windows::Foundation::IInspectable const& sender,RoutedEventArgs const&){
     const int index=card_index(sender);
     if(!shown_||index<0||size_t(index)>=kinds_.size()||kinds_[size_t(index)]!=repaste::RecentKind::clipboard)return;
     Items().SelectedIndex(index);core::pin();
 }
-void MainWindow::card_more(Windows::Foundation::IInspectable const& sender,RoutedEventArgs const& e){
-    e.Handled(true);
+void MainWindow::card_more(Windows::Foundation::IInspectable const& sender,RoutedEventArgs const&){
     show_card_menu(card_index(sender),sender.as<FrameworkElement>());
 }
 void MainWindow::card_context(Windows::Foundation::IInspectable const& sender,Input::ContextRequestedEventArgs const& e){
