@@ -6,6 +6,7 @@
 #include <microsoft.ui.xaml.window.h>
 #include <winrt/Microsoft.UI.Xaml.Automation.h>
 #include <shellapi.h>
+#include <shlwapi.h>
 #include <commctrl.h>
 #include <windowsx.h>
 #include <dwmapi.h>
@@ -27,6 +28,27 @@ static core::Shortcuts shortcuts_for(const repaste::UiPreferences& p){return {p.
 static bool matches_prompt(const repaste::Prompt& p,const std::wstring& q) {
     return repaste::matches(p.title,q)||repaste::matches(p.text,q)||repaste::matches(p.category,q)||
         std::any_of(p.attachments.begin(),p.attachments.end(),[&](const auto& a){return repaste::matches(a.name,q);});
+}
+
+// Attachment types use local filename extensions only; no shell thumbnail
+// handlers, document parsing or file creation is needed.
+static bool attachment_is_image(const repaste::Attachment& a){
+    const auto extension=PathFindExtensionW(a.name.c_str());
+    for(const auto value:{L".png",L".jpg",L".jpeg",L".bmp",L".gif",L".tif",L".tiff"})
+        if(CompareStringOrdinal(extension,-1,value,-1,TRUE)==CSTR_EQUAL)return true;
+    return false;
+}
+static const wchar_t* attachment_glyph(const repaste::Attachment& a){
+    return attachment_is_image(a)?L"\uE8A5":L"\uE7C3";
+}
+static FontIcon prompt_icon(const wchar_t* glyph,double size=16){
+    FontIcon icon;icon.FontFamily(Media::FontFamily(L"Segoe Fluent Icons"));icon.Glyph(glyph);icon.FontSize(size);return icon;
+}
+static Button prompt_button(const wchar_t* glyph,const wchar_t* name){
+    Button button;button.Content(prompt_icon(glyph));
+    Automation::AutomationProperties::SetName(button,name);
+    ToolTipService::SetToolTip(button,box_value(name));
+    return button;
 }
 
 // An explicit DPI-scaled window region keeps the popup rounded even when
@@ -111,6 +133,14 @@ MainWindow::MainWindow() {
             Search().Focus(FocusState::Programmatic);
         });
     }
+    PromptCategoryFilter().SelectionChanged([this](auto const&,auto const&){
+        if(!loading_&&shown_&&section_==2&&!search_all_){render_prompts();Search().Focus(FocusState::Programmatic);}
+    });
+    PromptFavorites().Click([this](auto const&,auto const&){
+        if(!loading_&&shown_&&section_==2&&!search_all_){render_prompts();Search().Focus(FocusState::Programmatic);}
+    });
+    NewQuickPrompt().Click([this](auto const&,auto const&){open_manager();edit_prompt(0);refresh_manager();title_.Focus(FocusState::Programmatic);});
+    ManageQuickPrompts().Click([this](auto const&,auto const&){open_manager();});
     SettingsButton().Click([this](auto const&,auto const&){open_settings();});
     Root().PointerPressed([this](auto const&,Input::PointerRoutedEventArgs const& e){
         if(!shown_||drag_pointer_||!e.GetCurrentPoint(Root()).Properties().IsLeftButtonPressed())return;
@@ -190,6 +220,7 @@ MainWindow::MainWindow() {
             if(kinds_[size_t(index)]==repaste::RecentKind::clipboard)update_card_thumbnail(size_t(index),preview);
             else if(index==result_list().SelectedIndex()&&preview_source_&&media_id_==row_id())attach_card_preview(preview);
         }
+        update_prompt_card(size_t(index),root);
         const auto pin=root.FindName(L"CardPin").try_as<Button>();
         const auto icon=root.FindName(L"CardPinIcon").try_as<FontIcon>();
         if(!pin||!icon)return;
@@ -352,6 +383,10 @@ void MainWindow::show_card_menu(int index,FrameworkElement const& anchor){
             });
         }
         add(L"Delete",[]{core::remove();});
+    }
+    if(selected_kind()==repaste::RecentKind::prompt){
+        add(L"Edit prompt",[this]{const auto id=row_id();open_manager();edit_prompt(id);refresh_manager(id);});
+        add(L"Manage prompts",[this]{open_manager();});
     }
     const bool gif=!search_all_&&section_==7,twemoji=!search_all_&&section_==4&&preferences_.emoji==1;
     if(twemoji)add(L"Copy as image",[this]{copy_online(true);});
@@ -524,14 +559,69 @@ void MainWindow::select_section(int section) {
     Search().Focus(FocusState::Programmatic);
     reveal_active_tab();
 }
+void MainWindow::sync_prompt_filters(){
+    auto filter=PromptCategoryFilter();
+    auto items=filter.Items();
+    bool same=items.Size()==categories_.size()+2;
+    if(same)for(size_t i=0;i<categories_.size();++i){
+        if(unbox_value<hstring>(items.GetAt(static_cast<uint32_t>(i+2)))!=hstring(categories_[i])){same=false;break;}
+    }
+    if(same)return;
+    const int old=filter.SelectedIndex();
+    hstring previous;
+    if(old>=2&&static_cast<uint32_t>(old)<items.Size())previous=unbox_value<hstring>(items.GetAt(old));
+    items.Clear();items.Append(box_value(L"All categories"));items.Append(box_value(L"Uncategorized"));
+    int selected=old==1?1:0;
+    for(size_t i=0;i<categories_.size();++i){
+        items.Append(box_value(hstring(categories_[i])));
+        if(!previous.empty()&&previous==hstring(categories_[i]))selected=static_cast<int>(i)+2;
+    }
+    filter.SelectedIndex(selected);
+}
+void MainWindow::update_prompt_card(size_t index,FrameworkElement const& root){
+    const auto detail=root.FindName(L"PromptCardDetails").try_as<StackPanel>();
+    const auto text=root.FindName(L"CardText").try_as<TextBlock>();
+    if(!detail||!text)return;
+    const auto p=std::find_if(prompts_.begin(),prompts_.end(),[&](const auto& item){
+        return index<visible_.size()&&kinds_[index]==repaste::RecentKind::prompt&&item.id==visible_[index];
+    });
+    const bool prompt=p!=prompts_.end();
+    detail.Visibility(prompt?Visibility::Visible:Visibility::Collapsed);
+    text.Visibility(prompt?Visibility::Collapsed:Visibility::Visible);
+    auto files=root.FindName(L"PromptCardFiles").as<StackPanel>();
+    files.Children().Clear();
+    if(!prompt)return;
+    root.FindName(L"PromptCardTitle").as<TextBlock>().Text(hstring(p->title));
+    root.FindName(L"PromptCardBody").as<TextBlock>().Text(hstring(p->text.substr(0,160)));
+    root.FindName(L"PromptCardCategory").as<TextBlock>().Text(p->category.empty()?hstring(L"Uncategorized"):hstring(p->category));
+    root.FindName(L"PromptCardStar").as<FontIcon>().Visibility(p->favorite?Visibility::Visible:Visibility::Collapsed);
+    const auto style=Root().Resources().Lookup(box_value(L"PromptTileSurface")).as<Style>();
+    const size_t count=std::min<size_t>(p->attachments.size(),5);
+    for(size_t i=0;i<count;++i){
+        Border tile;tile.Style(style);tile.Width(20);tile.Height(20);tile.CornerRadius(CornerRadius{3,3,3,3});
+        tile.Child(prompt_icon(attachment_glyph(p->attachments[i]),12));
+        ToolTipService::SetToolTip(tile,box_value(hstring(p->attachments[i].name)));
+        files.Children().Append(tile);
+    }
+    if(p->attachments.size()>count){
+        TextBlock more;more.Text(hstring(L"+"+std::to_wstring(p->attachments.size()-count)));more.FontSize(11);
+        more.VerticalAlignment(VerticalAlignment::Center);files.Children().Append(more);
+    }
+}
 void MainWindow::render_prompts(uint64_t preferred) {
     if(loading_)return;
     loading_=true;
     sync_tabs();
     auto list=result_list().Items();++results_epoch_;list.Clear();visible_.clear();pins_.clear();kinds_.clear();
-    const bool ok=ensure_prompts();const std::wstring q=Search().Text().c_str();
+    const bool ok=ensure_prompts();sync_prompt_filters();
+    const std::wstring q=Search().Text().c_str();
+    const int category=PromptCategoryFilter().SelectedIndex();
+    const auto favorites=PromptFavorites().IsChecked();
     int selected=0;
     if(ok)for(const auto& p:prompts_){
+        if(favorites&&favorites.Value()&&!p.favorite)continue;
+        if(category==1&&!p.category.empty())continue;
+        if(category>=2&&size_t(category-2)<categories_.size()&&!repaste::category_under(p.category,categories_[size_t(category-2)]))continue;
         if(!matches_prompt(p,q))continue;
         std::wstring label=p.favorite?L"[Favorite] ":L"";label+=p.title;
         if(!p.category.empty())label+=L"  |  "+p.category;
@@ -541,7 +631,7 @@ void MainWindow::render_prompts(uint64_t preferred) {
         visible_.push_back(p.id);pins_.push_back(false);kinds_.push_back(repaste::RecentKind::prompt);list.Append(box_value(hstring(label)));
     }
     if(!visible_.empty())result_list().SelectedIndex(selected);
-    EmptyState().Text(ok?L"No prompts. Use Manage to create one.":L"Encrypted prompts unavailable. Existing data preserved.");
+    EmptyState().Text(ok?L"No matching prompts. Use + to create one.":L"Encrypted prompts unavailable. Existing data preserved.");
     EmptyState().Visibility(visible_.empty()?Visibility::Visible:Visibility::Collapsed);
     panel_message(L"");
     loading_=false;selection_changed();
@@ -561,6 +651,7 @@ void MainWindow::sync_tabs(){
     const wchar_t* hints[]{L"Search clipboard",L"Search pinned items",L"Search prompts",L"Search recent items",L"Search emoji",L"Search kaomoji",L"Search symbols",L"Search public-domain GIFs",L"Search secrets"};
     Search().PlaceholderText(search_all_?L"Search all local content":hints[section_]);
     Automation::AutomationProperties::SetName(Search(),Search().PlaceholderText());
+    PromptFilters().Visibility(!search_all_&&section_==2?Visibility::Visible:Visibility::Collapsed);
     EmojiCategories().Visibility(!search_all_&&section_==4?Visibility::Visible:Visibility::Collapsed);
     sync_emoji_categories();
     OnlineSearch().Visibility(!search_all_&&section_==7?Visibility::Visible:Visibility::Collapsed);
@@ -1336,7 +1427,7 @@ void MainWindow::open_manager(std::wstring prefill) {
     core::dismiss();
     ensure_prompts();
     if(!manager_)build_manager();
-    settings_visible_=false;manager_.Title(L"RePaste — Management");manager_.Content(manager_root_);
+    settings_visible_=false;manager_.Title(L"RePaste — AI Prompts");manager_.Content(manager_root_);
     manager_visible_=true;
     manager_.Activate();
     refresh_manager();
@@ -1344,43 +1435,105 @@ void MainWindow::open_manager(std::wstring prefill) {
     if(!prefill.empty()&&prompts_ok_){edit_prompt(0);body_.Text(hstring(prefill));}
 }
 void MainWindow::build_manager() {
-    manager_=Window();manager_.Title(L"RePaste — Management");
-    auto root=Grid();root.Padding(Thickness{20,20,20,20});root.ColumnSpacing(18);
+    manager_=Window();manager_.Title(L"RePaste — AI Prompts");
+    const auto resources=Root().Resources();
+    Grid root;root.Padding(Thickness{20,16,20,16});root.ColumnSpacing(16);root.RowSpacing(12);
     root.RequestedTheme(Root().RequestedTheme());
-    ColumnDefinition left;left.Width(GridLength{1,GridUnitType::Star});root.ColumnDefinitions().Append(left);
-    ColumnDefinition right;right.Width(GridLength{1.6,GridUnitType::Star});root.ColumnDefinitions().Append(right);
-    StackPanel browser;browser.Spacing(10);
-    TextBlock heading;heading.Text(L"AI Prompts");heading.FontSize(24);browser.Children().Append(heading);
-    manage_search_=TextBox();manage_search_.PlaceholderText(L"Search prompts");browser.Children().Append(manage_search_);
-    category_filter_=ComboBox();category_filter_.HorizontalAlignment(HorizontalAlignment::Stretch);browser.Children().Append(category_filter_);
-    StackPanel tools;tools.Orientation(Orientation::Horizontal);tools.Spacing(8);
-    Button add;add.Content(box_value(L"New prompt"));tools.Children().Append(add);
-    Button settings_button;settings_button.Content(box_value(L"Settings"));tools.Children().Append(settings_button);
+    RowDefinition head;head.Height(GridLength{1,GridUnitType::Auto});root.RowDefinitions().Append(head);
+    RowDefinition content;content.Height(GridLength{1,GridUnitType::Star});root.RowDefinitions().Append(content);
+    ColumnDefinition left;left.Width(GridLength{1,GridUnitType::Star});left.MinWidth(220);root.ColumnDefinitions().Append(left);
+    ColumnDefinition right;right.Width(GridLength{1.75,GridUnitType::Star});right.MinWidth(280);root.ColumnDefinitions().Append(right);
+    auto row_def=[](Grid const& grid,GridUnitType unit){RowDefinition row;row.Height(GridLength{1,unit});grid.RowDefinitions().Append(row);};
+    Grid header;ColumnDefinition ht;ht.Width(GridLength{1,GridUnitType::Star});header.ColumnDefinitions().Append(ht);
+    ColumnDefinition ha;ha.Width(GridLength{1,GridUnitType::Auto});header.ColumnDefinitions().Append(ha);
+    TextBlock heading;heading.Text(L"AI Prompts");heading.FontSize(28);heading.FontWeight(Windows::UI::Text::FontWeights::SemiBold());
+    heading.VerticalAlignment(VerticalAlignment::Center);header.Children().Append(heading);
+    Button settings_button=prompt_button(L"\uE713",L"Settings");Grid::SetColumn(settings_button,1);header.Children().Append(settings_button);
     settings_button.Click([this](auto const&,auto const&){open_settings();});
-    Button category_menu;category_menu.Content(box_value(L"Categories"));
+    Grid::SetColumnSpan(header,2);root.Children().Append(header);
+
+    Grid browser;browser.RowSpacing(8);row_def(browser,GridUnitType::Auto);row_def(browser,GridUnitType::Star);
+    StackPanel tools;tools.Spacing(8);
+    Button add;add.Content(box_value(L"+  New prompt"));add.HorizontalAlignment(HorizontalAlignment::Stretch);tools.Children().Append(add);
+    manage_search_=TextBox();manage_search_.PlaceholderText(L"Search prompts");Automation::AutomationProperties::SetName(manage_search_,L"Search prompts");tools.Children().Append(manage_search_);
+    Grid filter_row;filter_row.ColumnSpacing(4);
+    ColumnDefinition filter_width;filter_width.Width(GridLength{1,GridUnitType::Star});filter_row.ColumnDefinitions().Append(filter_width);
+    for(int i=0;i<2;++i){ColumnDefinition col;col.Width(GridLength{1,GridUnitType::Auto});filter_row.ColumnDefinitions().Append(col);}
+    category_filter_=ComboBox();category_filter_.MinWidth(0);category_filter_.HorizontalAlignment(HorizontalAlignment::Stretch);
+    Automation::AutomationProperties::SetName(category_filter_,L"Filter categories");filter_row.Children().Append(category_filter_);
+    manage_favorites_=Primitives::ToggleButton();manage_favorites_.Content(prompt_icon(L"\uE734"));Automation::AutomationProperties::SetName(manage_favorites_,L"Favorites only");
+    ToolTipService::SetToolTip(manage_favorites_,box_value(L"Favorites only"));Grid::SetColumn(manage_favorites_,1);filter_row.Children().Append(manage_favorites_);
+    Button category_menu=prompt_button(L"\uE712",L"Manage categories");
     MenuFlyout category_actions;
     MenuFlyoutItem create_category;create_category.Text(L"New category");
     MenuFlyoutItem move_category;move_category.Text(L"Rename or move");
     MenuFlyoutItem delete_category;delete_category.Text(L"Delete category");
     category_actions.Items().Append(create_category);category_actions.Items().Append(move_category);category_actions.Items().Append(delete_category);
-    category_menu.Flyout(category_actions);tools.Children().Append(category_menu);browser.Children().Append(tools);
-    manage_list_=ListView();manage_list_.MaxHeight(430);browser.Children().Append(manage_list_);
-    root.Children().Append(browser);
-    StackPanel editor;editor.Spacing(8);
-    title_=TextBox();title_.Header(box_value(L"Title"));title_.MaxLength(200);editor.Children().Append(title_);
-    category_choice_=ComboBox();category_choice_.Header(box_value(L"Category"));category_choice_.HorizontalAlignment(HorizontalAlignment::Stretch);editor.Children().Append(category_choice_);
-    favorite_=CheckBox();favorite_.Content(box_value(L"Favorite"));editor.Children().Append(favorite_);
-    body_=TextBox();body_.Header(box_value(L"Prompt"));body_.AcceptsReturn(true);body_.TextWrapping(TextWrapping::Wrap);body_.MinHeight(180);body_.MaxLength(131072);editor.Children().Append(body_);
-    TextBlock attach_heading;attach_heading.Text(L"Attachments");attach_heading.FontSize(16);editor.Children().Append(attach_heading);
-    TextBlock attach_hint;attach_hint.Text(L"Drop files here or choose Add files.");attach_hint.TextWrapping(TextWrapping::Wrap);
-    editor.Children().Append(attach_hint);
-    attachment_list_=ListView();attachment_list_.MinHeight(72);attachment_list_.MaxHeight(150);
-    attachment_list_.AllowDrop(true);
-    editor.Children().Append(attachment_list_);
-    attachment_preview_=Image();attachment_preview_.MaxHeight(180);attachment_preview_.MaxWidth(480);
-    attachment_preview_.HorizontalAlignment(HorizontalAlignment::Left);
-    attachment_preview_.Stretch(Media::Stretch::Uniform);
-    attachment_preview_.Visibility(Visibility::Collapsed);editor.Children().Append(attachment_preview_);
+    category_menu.Flyout(category_actions);Grid::SetColumn(category_menu,2);filter_row.Children().Append(category_menu);tools.Children().Append(filter_row);
+    browser.Children().Append(tools);
+    manage_list_=ListView();manage_list_.SelectionMode(ListViewSelectionMode::Single);
+    manage_list_.ItemTemplate(resources.Lookup(box_value(L"PromptManagerCard")).as<DataTemplate>());
+    manage_list_.ItemContainerStyle(resources.Lookup(box_value(L"PromptManagerContainer")).as<Style>());
+    manage_list_.ContainerContentChanging([this](auto const&,ContainerContentChangingEventArgs const& args){
+        if(args.InRecycleQueue())return;
+        const int i=args.ItemIndex();if(i<0||size_t(i)>=manage_ids_.size())return;
+        const auto p=std::find_if(prompts_.begin(),prompts_.end(),[&](const auto& item){return item.id==manage_ids_[size_t(i)];});
+        if(p==prompts_.end())return;
+        if(auto view=args.ItemContainer().ContentTemplateRoot().try_as<FrameworkElement>()){
+            view.FindName(L"ManagerPromptTitle").as<TextBlock>().Text(hstring(p->title));
+            view.FindName(L"ManagerPromptCategory").as<TextBlock>().Text(p->category.empty()?hstring(L"Uncategorized"):hstring(p->category));
+            view.FindName(L"ManagerPromptStar").as<FontIcon>().Visibility(p->favorite?Visibility::Visible:Visibility::Collapsed);
+        }
+    });
+    Grid::SetRow(manage_list_,1);browser.Children().Append(manage_list_);
+    Grid::SetRow(browser,1);root.Children().Append(browser);
+
+    Grid editor;editor.RowSpacing(8);row_def(editor,GridUnitType::Auto);row_def(editor,GridUnitType::Star);row_def(editor,GridUnitType::Auto);
+    Grid editor_head;ColumnDefinition et;et.Width(GridLength{1,GridUnitType::Star});editor_head.ColumnDefinitions().Append(et);
+    for(int i=0;i<2;++i){ColumnDefinition col;col.Width(GridLength{1,GridUnitType::Auto});editor_head.ColumnDefinitions().Append(col);}
+    editor_head.ColumnSpacing(4);
+    TextBlock edit_heading;edit_heading.Text(L"Prompt editor");edit_heading.FontSize(20);edit_heading.FontWeight(Windows::UI::Text::FontWeights::SemiBold());
+    edit_heading.VerticalAlignment(VerticalAlignment::Center);editor_head.Children().Append(edit_heading);
+    favorite_=Primitives::ToggleButton();favorite_.Content(prompt_icon(L"\uE734"));Automation::AutomationProperties::SetName(favorite_,L"Favorite");
+    ToolTipService::SetToolTip(favorite_,box_value(L"Favorite"));
+    auto sync_star=[](Primitives::ToggleButton const& star){auto checked=star.IsChecked();star.Content().as<FontIcon>().Glyph(checked&&checked.Value()?L"\uE735":L"\uE734");};
+    favorite_.Checked([sync_star](Windows::Foundation::IInspectable const& sender,auto const&){sync_star(sender.as<Primitives::ToggleButton>());});
+    favorite_.Unchecked([sync_star](Windows::Foundation::IInspectable const& sender,auto const&){sync_star(sender.as<Primitives::ToggleButton>());});
+    Grid::SetColumn(favorite_,1);editor_head.Children().Append(favorite_);
+    Button more=prompt_button(L"\uE712",L"Prompt actions");MenuFlyout prompt_actions;
+    MenuFlyoutItem duplicate;duplicate.Text(L"Duplicate prompt");prompt_actions.Items().Append(duplicate);
+    MenuFlyoutItem remove;remove.Text(L"Delete prompt");prompt_actions.Items().Append(remove);
+    more.Flyout(prompt_actions);Grid::SetColumn(more,2);editor_head.Children().Append(more);editor.Children().Append(editor_head);
+
+    StackPanel fields;fields.Spacing(10);
+    title_=TextBox();title_.Header(box_value(L"Title"));title_.MaxLength(200);title_.TextReadingOrder(TextReadingOrder::DetectFromContent);fields.Children().Append(title_);
+    category_choice_=ComboBox();category_choice_.Header(box_value(L"Category"));category_choice_.HorizontalAlignment(HorizontalAlignment::Stretch);fields.Children().Append(category_choice_);
+    body_=TextBox();body_.Header(box_value(L"Prompt"));body_.AcceptsReturn(true);body_.TextWrapping(TextWrapping::Wrap);body_.MinHeight(200);body_.MaxLength(131072);
+    body_.TextReadingOrder(TextReadingOrder::DetectFromContent);fields.Children().Append(body_);
+    attachment_expander_=Expander();attachment_expander_.Header(box_value(L"Attachments (0)"));attachment_expander_.HorizontalAlignment(HorizontalAlignment::Stretch);
+    attachment_expander_.HorizontalContentAlignment(HorizontalAlignment::Stretch);
+    attachment_expander_.IsExpanded(false);
+    StackPanel attachment_content;attachment_content.Spacing(8);
+    Grid attachment_tools;ColumnDefinition ah;ah.Width(GridLength{1,GridUnitType::Star});attachment_tools.ColumnDefinitions().Append(ah);
+    for(int i=0;i<4;++i){ColumnDefinition col;col.Width(GridLength{1,GridUnitType::Auto});attachment_tools.ColumnDefinitions().Append(col);}
+    attachment_tools.ColumnSpacing(4);
+    TextBlock attach_hint;attach_hint.Text(L"Drop files here");attach_hint.TextWrapping(TextWrapping::Wrap);attach_hint.VerticalAlignment(VerticalAlignment::Center);attachment_tools.Children().Append(attach_hint);
+    Button attach=prompt_button(L"\uE710",L"Add files");Grid::SetColumn(attach,1);attachment_tools.Children().Append(attach);
+    Button earlier=prompt_button(L"\uE76B",L"Move attachment earlier");Grid::SetColumn(earlier,2);attachment_tools.Children().Append(earlier);
+    Button later=prompt_button(L"\uE76C",L"Move attachment later");Grid::SetColumn(later,3);attachment_tools.Children().Append(later);
+    Button attachment_menu=prompt_button(L"\uE712",L"Attachment actions");Grid::SetColumn(attachment_menu,4);attachment_tools.Children().Append(attachment_menu);
+    MenuFlyout attachment_actions;MenuFlyoutItem copy_file;copy_file.Text(L"Copy selected file");
+    MenuFlyoutItem remove_file;remove_file.Text(L"Remove selected file");
+    attachment_actions.Items().Append(copy_file);attachment_actions.Items().Append(remove_file);attachment_menu.Flyout(attachment_actions);
+    attachment_content.Children().Append(attachment_tools);
+    attachment_list_=GridView();attachment_list_.SelectionMode(ListViewSelectionMode::Single);
+    attachment_list_.ItemsPanel(resources.Lookup(box_value(L"PromptAttachmentPanel")).as<ItemsPanelTemplate>());
+    attachment_list_.ItemContainerStyle(resources.Lookup(box_value(L"PromptAttachmentContainer")).as<Style>());
+    attachment_list_.MinHeight(88);attachment_list_.MaxHeight(184);attachment_list_.AllowDrop(true);
+    ScrollViewer::SetHorizontalScrollBarVisibility(attachment_list_,ScrollBarVisibility::Disabled);
+    attachment_content.Children().Append(attachment_list_);
+    attachment_preview_=Image();attachment_preview_.MaxHeight(140);attachment_preview_.MaxWidth(400);attachment_preview_.HorizontalAlignment(HorizontalAlignment::Left);
+    attachment_preview_.Stretch(Media::Stretch::Uniform);attachment_preview_.Visibility(Visibility::Collapsed);attachment_content.Children().Append(attachment_preview_);
     attachment_list_.SelectionChanged([this](auto const&,auto const&){request_attachment_preview();});
     attachment_list_.DragOver([this](auto const&,DragEventArgs const& e){
         using namespace Windows::ApplicationModel::DataTransfer;
@@ -1388,22 +1541,28 @@ void MainWindow::build_manager() {
         e.Handled(true);
     });
     attachment_list_.Drop([this](auto const&,DragEventArgs const& e){drop_attachments(e);});
-    StackPanel attach_actions;attach_actions.Orientation(Orientation::Horizontal);attach_actions.Spacing(8);
-    Button attach;attach.Content(box_value(L"Add files"));attach_actions.Children().Append(attach);
-    Button attachment_menu;attachment_menu.Content(box_value(L"More"));
-    MenuFlyout attachment_actions;MenuFlyoutItem copy_file;copy_file.Text(L"Copy selected file");
-    MenuFlyoutItem remove_file;remove_file.Text(L"Remove selected file");
-    attachment_actions.Items().Append(copy_file);attachment_actions.Items().Append(remove_file);
-    attachment_menu.Flyout(attachment_actions);attach_actions.Children().Append(attachment_menu);editor.Children().Append(attach_actions);
-    StackPanel actions;actions.Orientation(Orientation::Horizontal);actions.Spacing(8);
-    Button save;save.Content(box_value(L"Save"));actions.Children().Append(save);
-    Button more;more.Content(box_value(L"More"));MenuFlyout prompt_actions;
-    MenuFlyoutItem duplicate;duplicate.Text(L"Duplicate prompt");prompt_actions.Items().Append(duplicate);
-    MenuFlyoutItem remove;remove.Text(L"Delete prompt");prompt_actions.Items().Append(remove);
-    more.Flyout(prompt_actions);actions.Children().Append(more);
-    editor.Children().Append(actions);
-    manage_status_=TextBlock();manage_status_.TextWrapping(TextWrapping::Wrap);editor.Children().Append(manage_status_);
-    ScrollViewer scroll;scroll.Content(editor);Grid::SetColumn(scroll,1);root.Children().Append(scroll);
+
+    auto reorder=[this](int delta){
+        if(import_busy_)return;
+        const int i=attachment_list_.SelectedIndex(),j=i+delta;
+        if(i<0||size_t(i)>=draft_attachments_.size()||j<0||size_t(j)>=draft_attachments_.size())return;
+        ++draft_epoch_;std::swap(draft_attachments_[size_t(i)],draft_attachments_[size_t(j)]);
+        refresh_attachments();attachment_list_.SelectedIndex(j);manage_status_.Text(L"Save the prompt to apply changes.");
+    };
+    earlier.Click([reorder](auto const&,auto const&){reorder(-1);});
+    later.Click([reorder](auto const&,auto const&){reorder(1);});
+    attachment_expander_.Content(attachment_content);fields.Children().Append(attachment_expander_);
+    ScrollViewer scroll;scroll.HorizontalScrollMode(ScrollMode::Disabled);scroll.HorizontalScrollBarVisibility(ScrollBarVisibility::Disabled);
+    scroll.VerticalScrollMode(ScrollMode::Enabled);scroll.VerticalScrollBarVisibility(ScrollBarVisibility::Auto);scroll.HorizontalContentAlignment(HorizontalAlignment::Stretch);
+    scroll.Content(fields);Grid::SetRow(scroll,1);editor.Children().Append(scroll);
+    Grid footer;footer.ColumnSpacing(8);
+    ColumnDefinition status_column;status_column.Width(GridLength{1,GridUnitType::Star});footer.ColumnDefinitions().Append(status_column);
+    for(int i=0;i<2;++i){ColumnDefinition col;col.Width(GridLength{1,GridUnitType::Auto});footer.ColumnDefinitions().Append(col);}
+    manage_status_=TextBlock();manage_status_.TextWrapping(TextWrapping::Wrap);manage_status_.VerticalAlignment(VerticalAlignment::Center);footer.Children().Append(manage_status_);
+    Button cancel;cancel.Content(box_value(L"Cancel"));Grid::SetColumn(cancel,1);footer.Children().Append(cancel);
+    Button save;save.Content(box_value(L"Save"));Grid::SetColumn(save,2);footer.Children().Append(save);
+    Grid::SetRow(footer,2);editor.Children().Append(footer);
+    Grid::SetRow(editor,1);Grid::SetColumn(editor,1);root.Children().Append(editor);
     manager_root_=root;
     manager_.Content(root);
     HWND handle{};manager_.as<IWindowNative>()->get_WindowHandle(&handle);
@@ -1412,6 +1571,7 @@ void MainWindow::build_manager() {
     manager_.AppWindow().Closing([this](auto const&,auto const& e){if(!exiting_){e.Cancel(true);manager_visible_=false;settings_visible_=false;++draft_epoch_;request_attachment_preview();manager_.AppWindow().Hide();}});
     manage_search_.TextChanged([this](auto const&,auto const&){refresh_manager();});
     category_filter_.SelectionChanged([this](auto const&,auto const&){if(!manage_loading_)refresh_manager();});
+    manage_favorites_.Click([this](auto const&,auto const&){refresh_manager();});
     create_category.Click([this](auto const&,auto const&){category_dialog(0);});
     move_category.Click([this](auto const&,auto const&){category_dialog(1);});
     delete_category.Click([this](auto const&,auto const&){category_dialog(2);});
@@ -1423,7 +1583,8 @@ void MainWindow::build_manager() {
         if(manage_loading_)return;
         const int i=manage_list_.SelectedIndex();if(i>=0&&size_t(i)<manage_ids_.size())edit_prompt(manage_ids_[size_t(i)]);
     });
-    add.Click([this](auto const&,auto const&){edit_prompt(0);});
+    add.Click([this](auto const&,auto const&){edit_prompt(0);refresh_manager();title_.Focus(FocusState::Programmatic);});
+    cancel.Click([this](auto const&,auto const&){edit_prompt(editing_);refresh_manager(editing_);});
     save.Click([this](auto const&,auto const&){save_prompt();});
     duplicate.Click([this](auto const&,auto const&){save_prompt(true);});
     remove.Click([this](auto const&,auto const&){delete_prompt();});
@@ -1436,14 +1597,16 @@ void MainWindow::refresh_manager(uint64_t preferred) {
     const std::wstring q=manage_search_.Text().c_str();
     const auto filter=category_filter();
     const bool uncategorized=category_filter_.SelectedIndex()==1;
+    const auto favorites=manage_favorites_.IsChecked();
     int selected=-1;
     for(const auto& p:prompts_){
+        if(favorites&&favorites.Value()&&!p.favorite)continue;
         if((uncategorized&&!p.category.empty())||(!filter.empty()&&!repaste::category_under(p.category,filter)))continue;
         if(!matches_prompt(p,q))continue;
         if(p.id==(preferred?preferred:editing_))selected=static_cast<int>(manage_ids_.size());
         std::wstring label=p.favorite?L"[Favorite] ":L"";label+=p.title;
         if(!p.category.empty())label+=L" — "+p.category;
-        list.Append(box_value(hstring(label)));manage_ids_.push_back(p.id);
+        manage_ids_.push_back(p.id);list.Append(box_value(hstring(label)));
     }
     manage_list_.SelectedIndex(selected);manage_loading_=false;
     if(!prompts_ok_)manage_status_.Text(L"Could not load encrypted prompts. Saving disabled; original data preserved.");
@@ -1559,12 +1722,31 @@ winrt::fire_and_forget MainWindow::category_dialog(int action) {
 }
 
 void MainWindow::refresh_attachments() {
+    ++preview_epoch_;
     auto list=attachment_list_.Items();list.Clear();
-    request_attachment_preview();
-    for(const auto& a:draft_attachments_){
-        const auto label=a.name+L"  ("+std::to_wstring((a.data->size()+1023)/1024)+L" KiB)";
-        list.Append(box_value(hstring(label)));
+    attachment_tiles_.clear();attachment_icons_.clear();attachment_decoded_.clear();
+    const auto style=Root().Resources().Lookup(box_value(L"PromptTileSurface")).as<Style>();
+    for(size_t i=0;i<draft_attachments_.size();++i){
+        const auto& a=draft_attachments_[i];
+        StackPanel tile;tile.Width(72);tile.Spacing(2);
+        Border surface;surface.Style(style);surface.Width(64);surface.Height(64);
+        Grid face;
+        FontIcon icon=prompt_icon(attachment_glyph(a),26);icon.HorizontalAlignment(HorizontalAlignment::Center);icon.VerticalAlignment(VerticalAlignment::Center);
+        face.Children().Append(icon);
+        Image image;image.Stretch(Media::Stretch::Uniform);image.Visibility(Visibility::Collapsed);face.Children().Append(image);
+        TextBlock number;number.Text(hstring(std::to_wstring(i+1)));number.FontSize(11);number.Margin(Thickness{4,2,0,0});
+        number.HorizontalAlignment(HorizontalAlignment::Left);number.VerticalAlignment(VerticalAlignment::Top);face.Children().Append(number);
+        surface.Child(face);tile.Children().Append(surface);
+        TextBlock name;name.Text(hstring(a.name));name.FontSize(11);name.TextTrimming(TextTrimming::CharacterEllipsis);name.MaxLines(1);
+        name.TextAlignment(TextAlignment::Center);tile.Children().Append(name);
+        const auto label=hstring(std::to_wstring(i+1)+L". "+a.name+L" ("+std::to_wstring((a.data->size()+1023)/1024)+L" KiB)");
+        ToolTipService::SetToolTip(tile,box_value(label));Automation::AutomationProperties::SetName(tile,label);
+        attachment_tiles_.push_back(image);attachment_icons_.push_back(icon);attachment_decoded_.push_back(!attachment_is_image(a));
+        list.Append(tile);
     }
+    attachment_expander_.Header(box_value(hstring(L"Attachments ("+std::to_wstring(draft_attachments_.size())+L")")));
+    if(!draft_attachments_.empty())attachment_expander_.IsExpanded(true);
+    request_attachment_preview();
 }
 void MainWindow::add_attachments() {
     if(!prompts_ok_||import_busy_)return;
@@ -1635,36 +1817,49 @@ void MainWindow::request_attachment_preview() {
     ++preview_epoch_;
     if(!attachment_preview_)return;
     attachment_preview_.Source(nullptr);attachment_preview_.Visibility(Visibility::Collapsed);
-    const int i=attachment_list_.SelectedIndex();
-    if(!preview_busy_&&manager_visible_&&!exiting_&&i>=0&&size_t(i)<draft_attachments_.size())preview_selected_attachment();
+    if(!preview_busy_&&manager_visible_&&!exiting_)preview_selected_attachment();
 }
 winrt::fire_and_forget MainWindow::preview_selected_attachment() {
     auto lifetime=get_strong();
     winrt::apartment_context ui;
     preview_busy_=true;
-    // Coalesce rapid selection changes: at most one decode in flight.
+    // Reuse the existing sequential, memory-only WIC worker. Decode only
+    // known raster images in the current draft, never documents or videos.
     while(!exiting_&&manager_visible_){
-        const int i=attachment_list_.SelectedIndex();
-        if(i<0||size_t(i)>=draft_attachments_.size())break;
+        const int selected=attachment_list_.SelectedIndex();
+        size_t index=0;
+        while(index<attachment_decoded_.size()&&attachment_decoded_[index])++index;
+        const bool thumbnail=index<attachment_decoded_.size();
+        if(!thumbnail){
+            if(selected<0||size_t(selected)>=draft_attachments_.size()||!attachment_is_image(draft_attachments_[size_t(selected)]))break;
+            index=size_t(selected);
+        }
+        if(index>=draft_attachments_.size())break;
         const auto epoch=preview_epoch_;
-        const auto attachment=draft_attachments_[size_t(i)];
+        const auto attachment=draft_attachments_[index];
         repaste::Thumbnail image;
         co_await winrt::resume_background();
         const HRESULT com=CoInitializeEx(nullptr,COINIT_MULTITHREADED);
-        try { if(SUCCEEDED(com)||com==RPC_E_CHANGED_MODE)image=repaste::preview_attachment(attachment); } catch(...) {}
+        try { if(SUCCEEDED(com)||com==RPC_E_CHANGED_MODE)image=repaste::preview_attachment(attachment,thumbnail?64:480); } catch(...) {}
         if(SUCCEEDED(com))CoUninitialize();
         co_await ui;
         if(exiting_||!manager_visible_)break;
         if(epoch!=preview_epoch_)continue;
+        if(thumbnail&&index<attachment_decoded_.size())attachment_decoded_[index]=true;
         if(!image.pixels.empty()){
             try {
                 Media::Imaging::WriteableBitmap bitmap(static_cast<int>(image.width),static_cast<int>(image.height));
                 auto buffer=bitmap.PixelBuffer();
                 std::memcpy(buffer.data(),image.pixels.data(),image.pixels.size());bitmap.Invalidate();
-                attachment_preview_.Source(bitmap);attachment_preview_.Visibility(Visibility::Visible);
+                if(thumbnail&&index<attachment_tiles_.size()){
+                    attachment_tiles_[index].Source(bitmap);attachment_tiles_[index].Visibility(Visibility::Visible);
+                    attachment_icons_[index].Visibility(Visibility::Collapsed);
+                }else if(!thumbnail){
+                    attachment_preview_.Source(bitmap);attachment_preview_.Visibility(Visibility::Visible);
+                }
             } catch(...) {}
         }
-        break;
+        if(!thumbnail)break;
     }
     preview_busy_=false;
 }
