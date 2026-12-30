@@ -54,16 +54,10 @@ jobs:
           REPASTE_VERSION: ${{ inputs.version }}
         run: |
           $ErrorActionPreference = 'Stop'
-          if ($env:REPASTE_VERSION -notmatch '^\d+\.\d+\.\d+
-          $existing = git ls-remote --tags origin "refs/tags/$tag"
-          if ($LASTEXITCODE -ne 0) { throw 'Cannot check existing tag.' }
-          if ($existing) { throw 'Preview tag already exists; do not overwrite an existing preview.' }
-          gh release create $tag build/installer/standard/RePaste-Setup-x64.exe build/installer/standard/SHA256SUMS.txt --repo "$env:GITHUB_REPOSITORY" --target "$env:GITHUB_SHA" --title 'RePaste development preview' --prerelease --latest=false --notes 'Unsigned development preview; Windows 11 x64 only. Per-user offline installer. Exit RePaste from its tray before install, upgrade or uninstall. Uninstall preserves user data unless separately confirmed. Use synthetic test data only; security and clean-desktop validation remain pending. Not a production release.'
-          if ($LASTEXITCODE -ne 0) { throw 'Preview publication failed.' }
-) { throw 'Invalid preview version.' }
+          if ($env:REPASTE_VERSION -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid preview version.' }
           $tag = "v$($env:REPASTE_VERSION)-preview"
           $existing = git ls-remote --tags origin "refs/tags/$tag"
           if ($LASTEXITCODE -ne 0) { throw 'Cannot check existing tag.' }
           if ($existing) { throw 'Preview tag already exists; do not overwrite an existing preview.' }
-          gh release create $tag out/RePaste-WinUI.zip out/SHA256SUMS.txt --repo "$env:GITHUB_REPOSITORY" --target "$env:GITHUB_SHA" --title 'RePaste Phase 0 preview' --prerelease --latest=false --notes 'Unsigned development-only prototype for desktop validation. Text, HTML, RTF and supported image clipboard representations and pins persist locally with Windows DPAPI encryption. Experimental session-only Win+V replacement is opt-in in the tray. Pause monitoring before copying sensitive content. Ctrl+Alt+V opens the panel. Test in a disposable editor; copy/paste replaces system clipboard contents. Extract the complete WinUI ZIP and launch RePaste.exe. The native comparison build is not distributed. WinUI also provides encrypted text prompts and a Management window. Experimental Secrets vault for synthetic test data only; Windows Hello uses Passport KSP with enrollment self-test; device validation pending. Direct private field paste is available. No installer. Not a production release.'
+          gh release create $tag build/installer/standard/RePaste-Setup-x64.exe build/installer/standard/SHA256SUMS.txt --repo "$env:GITHUB_REPOSITORY" --target "$env:GITHUB_SHA" --title 'RePaste development preview' --prerelease --latest=false --notes 'Unsigned development preview; Windows 11 x64 only. Per-user offline installer. Exit RePaste from its tray before install, upgrade or uninstall. Uninstall preserves user data unless separately confirmed. Use synthetic test data only; security and clean-desktop validation remain pending. Not a production release.'
           if ($LASTEXITCODE -ne 0) { throw 'Preview publication failed.' }

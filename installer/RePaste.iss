@@ -51,7 +51,7 @@ Name: "{userprograms}\RePaste"; Filename: "{app}\RePaste.exe"; WorkingDir: "{app
 Name: "{userdesktop}\RePaste"; Filename: "{app}\RePaste.exe"; WorkingDir: "{app}"; Tasks: desktopicon
 
 [Registry]
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "RePaste"; ValueData: """{app}\RePaste.exe"""; Tasks: startup; Flags: uninsdeletevalue
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "RePaste"; ValueData: """{app}\RePaste.exe"""; Tasks: startup
 
 [Run]
 Filename: "{app}\RePaste.exe"; WorkingDir: "{app}"; Description: "Launch RePaste"; Flags: nowait postinstall skipifsilent
