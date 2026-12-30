@@ -74,10 +74,13 @@ class VaultStore {
         if(pos!=bytes.size())return false;
         result=std::move(next);return true;
     }
-    bool persist(VaultMode mode,const Bytes& primary,const Bytes& recovery,const Bytes& cipher,UINT timeout){
+    static bool encode_local_file(VaultMode mode,const Bytes& primary,const Bytes& recovery,const Bytes& cipher,UINT timeout,Bytes& encrypted){
         SecretBytes plain;put(plain,magic);put(plain,static_cast<DWORD>(mode));put(plain,timeout);
         blob(plain,primary);blob(plain,recovery);blob(plain,cipher);
-        Bytes encrypted;if(!vault_crypto::dpapi(true,plain,encrypted))return false;
+        return vault_crypto::dpapi(true,plain,encrypted);
+    }
+    bool persist(VaultMode mode,const Bytes& primary,const Bytes& recovery,const Bytes& cipher,UINT timeout){
+        Bytes encrypted;if(!encode_local_file(mode,primary,recovery,cipher,timeout,encrypted))return false;
         auto temp=path_;temp+=L".tmp";
         HANDLE f=CreateFileW(temp.c_str(),GENERIC_WRITE,0,nullptr,CREATE_ALWAYS,FILE_ATTRIBUTE_NORMAL,nullptr);
         bool ok=f!=INVALID_HANDLE_VALUE;DWORD n{};
@@ -180,6 +183,20 @@ public:
         vault_crypto::wipe(bytes);bytes.clear();return encode(records_,bytes);
     }
     static bool import_records(const Bytes& bytes,std::vector<SecretRecord>& records){return decode(bytes,records);}
+    // Restore preparation only. Do not import foreign envelopes, credentials or
+    // authentication state. A protected source requires the corresponding local
+    // policy to be configured and authenticated before staging.
+    bool stage_restore_file(const std::vector<SecretRecord>& next,VaultMode source_mode,UINT source_timeout,Bytes& encrypted) const{
+        if(!loaded_||!exists_||!unlocked_||expired()||source_timeout<10||source_timeout>3600||
+            (source_mode!=VaultMode::open&&source_mode!=VaultMode::pin&&source_mode!=VaultMode::hello)||
+            (source_mode!=VaultMode::open&&source_mode!=mode_))return false;
+        SecretBytes plain;Bytes cipher,file;
+        if(!encode(next,plain)||
+            !vault_crypto::aead(true,key_.value,plain.data(),plain.size(),cipher,"RePaste vault records v1"))return false;
+        const auto timeout=source_mode==VaultMode::open?timeout_:std::min(timeout_,source_timeout);
+        if(!encode_local_file(mode_,primary_,recovery_,cipher,timeout,file))return false;
+        encrypted.swap(file);return true;
+    }
     const std::vector<SecretRecord>& records() const{return records_;}
     bool save(const std::vector<SecretRecord>& next){
         if(!unlocked_||expired())return false;
