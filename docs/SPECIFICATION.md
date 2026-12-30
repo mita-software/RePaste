@@ -55,7 +55,7 @@ Each prompt has a title, text, one category, optional independent file/image att
 
 ## 4. Secrets and data protection
 
-Independent vault with its own categories. A general record supports title, category, optional username, secret value, optional URL and notes. Use for passwords, tokens, keys, connection strings and secure notes. Support CRUD, search and explicit field copy/paste. Mask secret values by default, including in Open mode; reveal explicitly and remask on leaving the section. Neither titles nor values appear in global search, Recent, notifications or logs. No automatic paste after authentication.
+Independent vault with its own categories. A general record supports title, category, optional username, secret value, optional URL and notes. Use for passwords, tokens, keys, connection strings and secure notes. Support CRUD, search and explicit field copy/paste. Mask secret values by default, including in Open mode; reveal explicitly and remask on leaving the section. Neither titles nor values appear in global search, Recent, notifications or logs. No automatic paste after authentication. Secrets uses the existing Quick Panel with an isolated authenticated list; detailed editing and access policy are shown only on request. Save as secret is available for eligible clipboard text and asks for a name with a suggested title based on content type/length, never a plaintext password fragment. Confirmation or Enter saves to the encrypted vault. The original clipboard history item is not automatically deleted. Protected backup/restore operations request local authentication in Settings.
 
 Exactly three access modes:
 - Windows Hello: available only on supported and configured devices; native authentication with no silent fallback.
