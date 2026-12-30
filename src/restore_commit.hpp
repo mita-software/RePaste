@@ -78,7 +78,7 @@ inline bool write_registry(size_t index,const Value& value){
     if(status!=ERROR_SUCCESS&&!(absent(status)&&!value.exists))return false;
     return RegFlushKey(key)==ERROR_SUCCESS;
 }
-inline bool apply(const std::filesystem::path& folder,const Values& values){
+inline bool write_values(const std::filesystem::path& folder,const Values& values){
     for(size_t i=0;i<slots;++i){
         const auto& v=values[i];if(!v.selected)continue;
         if(i<3){
@@ -129,7 +129,7 @@ inline bool recover(const std::filesystem::path& folder){
     if(!read_existing(undo_path(folder),max_undo+1024*1024,journal))return false;
     if(!journal.exists)return true;
     Values original;
-    return decode_undo(journal.data,original)&&apply(folder,original)&&remove_file(undo_path(folder));
+    return decode_undo(journal.data,original)&&write_values(folder,original)&&remove_file(undo_path(folder));
 }
 enum class Result { success, unchanged, recovery_required };
 
@@ -147,7 +147,7 @@ inline Result commit(const std::filesystem::path& folder,const Values& next){
     }
     Bytes encrypted;
     if(!encode_undo(original,encrypted)||!write_atomic(undo_path(folder),encrypted))return Result::unchanged;
-    if(apply(folder,next)&&remove_file(undo_path(folder)))return Result::success;
+    if(write_values(folder,next)&&remove_file(undo_path(folder)))return Result::success;
     return recover(folder)?Result::unchanged:Result::recovery_required;
 }
 inline bool prepare_values(StagedFiles& staged,const SettingsData* settings,const std::wstring& startup_command,Values& values){
