@@ -1,4 +1,4 @@
-#include "backup_sections.hpp"
+#include "restore_commit.hpp"
 int main(){
     using namespace repaste::backup;
     Archive a,b;
@@ -118,5 +118,47 @@ int main(){
     typed.sections[prompts].pop_back(); // Undo the earlier deliberate corruption.
     auto full_candidate=prepare(typed);
     if(!full_candidate||stage_files(typed,*full_candidate,items,nullptr))return 39;
+
+    // Test the actual fixed-file publication and interrupted restore on an
+    // isolated temporary directory. Never touch real RePaste data or registry.
+    namespace restore=repaste::backup::restore;
+    wchar_t temp[MAX_PATH]{},name[MAX_PATH]{};
+    if(!GetTempPathW(MAX_PATH,temp)||!GetTempFileNameW(temp,L"rbr",0,name))return 40;
+    if(!DeleteFileW(name)||!CreateDirectoryW(name,nullptr))return 41;
+    const std::filesystem::path folder(name);
+    struct Cleanup { std::filesystem::path path;~Cleanup(){std::error_code ec;std::filesystem::remove_all(path,ec);} } cleanup{folder};
+    restore::Values previous,changes;
+    previous[0]={true,true,0,{1,2,3}};
+    previous[1]={true,false,0,{}};
+    changes[0]={true,true,0,{4,5}};
+    changes[1]={true,true,0,{6,7}};
+    if(!restore::write_values(folder,previous)||restore::commit(folder,changes)!=restore::Result::success)return 42;
+    restore::Value check,unchanged;
+    if(!restore::read_existing(folder/restore::files[0],1024,check)||!check.exists||check.data!=changes[0].data||
+        !restore::read_existing(folder/restore::files[1],1024,unchanged)||!unchanged.exists||unchanged.data!=changes[1].data)return 43;
+    // A power interruption can leave the undo file and a partially applied change.
+    Bytes undo;
+    if(!restore::encode_undo(previous,undo)||!restore::write_atomic(restore::undo_path(folder),undo)||
+        !restore::recover(folder))return 44;
+    check={};unchanged={};
+    if(!restore::read_existing(folder/restore::files[0],1024,check)||!check.exists||check.data!=previous[0].data||
+        !restore::read_existing(folder/restore::files[1],1024,unchanged)||unchanged.exists||
+        GetFileAttributesW(restore::undo_path(folder).c_str())!=INVALID_FILE_ATTRIBUTES)return 45;
+    // A destination denied for writing must not replace an unrelated store.
+    HANDLE locked=CreateFileW((folder/restore::files[0]).c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);
+    if(locked==INVALID_HANDLE_VALUE)return 46;
+    const auto blocked=restore::commit(folder,changes);CloseHandle(locked);
+    if(blocked==restore::Result::success||!restore::recover(folder))return 47;
+    check={};unchanged={};
+    if(!restore::read_existing(folder/restore::files[0],1024,check)||check.data!=previous[0].data||
+        !restore::read_existing(folder/restore::files[1],1024,unchanged)||unchanged.exists)return 48;
+    // Settings are prepared using local encryption and the destination command,
+    // with no registry writes during testing.
+    StagedFiles no_files;
+    SettingsData policy;policy.startup=true;restore::Values settings_values;
+    if(!restore::prepare_values(no_files,&policy,L"\"C:\\RePaste.exe\"",settings_values)||
+        !settings_values[3].exists||settings_values[3].data.empty()||
+        settings_values[4].data.size()!=sizeof(UiPreferences)||!settings_values[5].exists||
+        settings_values[0].selected)return 49;
     return 0;
 }
