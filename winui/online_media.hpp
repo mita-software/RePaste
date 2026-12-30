@@ -10,6 +10,9 @@
 #include <string_view>
 #include <algorithm>
 #include <cstring>
+#include <shlobj.h>
+#include <filesystem>
+#include <fstream>
 namespace repaste::online {
 using Bytes=std::vector<BYTE>;
 constexpr size_t media_limit=4*1024*1024;
@@ -88,8 +91,7 @@ inline std::wstring emoji_path(std::wstring_view value){
     return L"/gh/jdecked/twemoji@v15.1.0/assets/72x72/"+code+L".png";
 }
 struct Media { Bytes png,gif; };
-inline Media load(const std::wstring& path,bool gif){
-    Bytes data=fetch(gif?L"upload.wikimedia.org":L"cdn.jsdelivr.net",path,gif?media_limit:128*1024);
+inline Media decode_media(Bytes data,bool gif){
     if(data.size()<16)return {};
     UINT cw{},ch{};
     if(gif){
@@ -111,7 +113,7 @@ inline Media load(const std::wstring& path,bool gif){
             if(FAILED(decoder->GetFrame(i,check.GetAddressOf()))||FAILED(check->GetSize(&fw,&fh))||!fw||!fh||fw>cw||fh>ch)return {};}
     }
     if(FAILED(decoder->GetFrame(0,frame.GetAddressOf()))||FAILED(frame->GetSize(&w,&h))||!w||!h||w>512||h>512)return {};
-    if(!gif)return {std::move(data),{}};
+    if(!gif){if(count!=1||w!=72||h!=72)return {};return {std::move(data),{}};}
     ComPtr<IWICFormatConverter> converter;ComPtr<IWICBitmapEncoder> encoder;ComPtr<IWICBitmapFrameEncode> encoded;ComPtr<IStream> output;
     if(FAILED(factory->CreateFormatConverter(converter.GetAddressOf()))||
         FAILED(converter->Initialize(frame.Get(),GUID_WICPixelFormat32bppBGRA,WICBitmapDitherTypeNone,nullptr,0,WICBitmapPaletteTypeCustom))||
@@ -126,5 +128,48 @@ inline Media load(const std::wstring& path,bool gif){
     const auto p=static_cast<const BYTE*>(GlobalLock(mem));if(!p)return {};
     Bytes png(p,p+static_cast<size_t>(stat.cbSize.QuadPart));GlobalUnlock(mem);
     return {std::move(png),std::move(data)};
+}
+
+// Public, versioned artwork only. Callers use the fixed local emoji catalog;
+// at most one bounded PNG per distinct catalog codepoint sequence.
+inline std::filesystem::path emoji_cache_file(std::wstring_view path){
+    constexpr std::wstring_view prefix=L"/gh/jdecked/twemoji@v15.1.0/assets/72x72/";
+    if(!path.starts_with(prefix))return {};
+    const auto name=path.substr(prefix.size());
+    if(name.size()<5||name.size()>128||!name.ends_with(L".png")||
+        name.substr(0,name.size()-4).find_first_not_of(L"0123456789abcdef-")!=std::wstring_view::npos)return {};
+    PWSTR local{};
+    if(FAILED(SHGetKnownFolderPath(FOLDERID_LocalAppData,0,nullptr,&local)))return {};
+    const std::filesystem::path base(local);CoTaskMemFree(local);
+    return base/L"RePaste"/L"cache"/L"twemoji-v15.1.0"/std::wstring(name);
+}
+inline Media load(const std::wstring& path,bool gif){
+    if(gif)return decode_media(fetch(L"upload.wikimedia.org",path,media_limit),true);
+    constexpr size_t png_limit=128*1024;
+    const auto file=emoji_cache_file(path);
+    if(!file.empty()){
+        std::error_code ec;
+        const auto length=std::filesystem::file_size(file,ec);
+        if(!ec&&length>=16&&length<=png_limit){
+            Bytes bytes(static_cast<size_t>(length));
+            std::ifstream input(file,std::ios::binary);
+            if(input.read(reinterpret_cast<char*>(bytes.data()),static_cast<std::streamsize>(bytes.size()))){
+                auto cached=decode_media(std::move(bytes),false);
+                if(!cached.png.empty())return cached;
+            }
+        }
+    }
+    auto result=decode_media(fetch(L"cdn.jsdelivr.net",path,png_limit),false);
+    if(!result.png.empty()&&!file.empty()){
+        std::error_code ec;
+        std::filesystem::create_directories(file.parent_path(),ec);
+        if(!ec){
+            // Cache loss never affects user data. A partial file is ignored
+            // on the next read, rather than creating a second cache system.
+            std::ofstream output(file,std::ios::binary|std::ios::trunc);
+            output.write(reinterpret_cast<const char*>(result.png.data()),static_cast<std::streamsize>(result.png.size()));
+        }
+    }
+    return result;
 }
 }
