@@ -11,8 +11,6 @@
 #include <algorithm>
 #include <cstring>
 #include <shlobj.h>
-#include <filesystem>
-#include <fstream>
 namespace repaste::online {
 using Bytes=std::vector<BYTE>;
 constexpr size_t media_limit=4*1024*1024;
@@ -130,46 +128,72 @@ inline Media decode_media(Bytes data,bool gif){
     return {std::move(png),std::move(data)};
 }
 
-// Public, versioned artwork only. Callers use the fixed local emoji catalog;
-// at most one bounded PNG per distinct catalog codepoint sequence.
-inline std::filesystem::path emoji_cache_file(std::wstring_view path){
-    constexpr std::wstring_view prefix=L"/gh/jdecked/twemoji@v15.1.0/assets/72x72/";
-    if(!path.starts_with(prefix))return {};
-    const auto name=path.substr(prefix.size());
-    if(name.size()<5||name.size()>128||!name.ends_with(L".png")||
-        name.substr(0,name.size()-4).find_first_not_of(L"0123456789abcdef-")!=std::wstring_view::npos)return {};
-    PWSTR local{};
-    if(FAILED(SHGetKnownFolderPath(FOLDERID_LocalAppData,0,nullptr,&local)))return {};
-    const std::filesystem::path base(local);CoTaskMemFree(local);
-    return base/L"RePaste"/L"cache"/L"twemoji-v15.1.0"/std::wstring(name);
+// Public, versioned artwork only. The fixed local catalog bounds the cache.
+// Construct the path directly with Win32, avoiding the filesystem/string
+// temporary construction implicated by the non-AVX compatibility crash.
+inline bool emoji_cache_file(const std::wstring& path,wchar_t (&file)[MAX_PATH],size_t& separator){
+    constexpr wchar_t prefix[]=L"/gh/jdecked/twemoji@v15.1.0/assets/72x72/";
+    constexpr size_t prefix_len=sizeof(prefix)/sizeof(wchar_t)-1;
+    constexpr wchar_t suffix[]=L"\\RePaste\\cache\\twemoji-v15.1.0";
+    constexpr size_t suffix_len=sizeof(suffix)/sizeof(wchar_t)-1;
+    if(path.size()<prefix_len+5||path.size()>prefix_len+128)return false;
+    for(size_t i=0;i<prefix_len;++i)if(path[i]!=prefix[i])return false;
+    const size_t end=path.size()-4;
+    if(path[end]!=L'.'||path[end+1]!=L'p'||path[end+2]!=L'n'||path[end+3]!=L'g')return false;
+    for(size_t i=prefix_len;i<end;++i){
+        const wchar_t ch=path[i];
+        if(!((ch>=L'0'&&ch<=L'9')||(ch>=L'a'&&ch<=L'f')||ch==L'-'))return false;
+    }
+    if(FAILED(SHGetFolderPathW(nullptr,CSIDL_LOCAL_APPDATA,nullptr,SHGFP_TYPE_CURRENT,file)))return false;
+    const size_t base_len=static_cast<size_t>(lstrlenW(file));
+    const size_t name_len=path.size()-prefix_len;
+    if(base_len+suffix_len+1+name_len>=MAX_PATH)return false;
+    lstrcpyW(file+base_len,suffix);
+    separator=base_len+suffix_len;
+    file[separator]=L'\\';
+    lstrcpyW(file+separator+1,path.c_str()+prefix_len);
+    return true;
+}
+constexpr DWORD emoji_png_limit=128*1024;
+struct CacheFileHandle{
+    HANDLE h;
+    ~CacheFileHandle(){if(h!=INVALID_HANDLE_VALUE)CloseHandle(h);}
+};
+inline Media read_emoji_cache(const wchar_t* file){
+    CacheFileHandle input{CreateFileW(file,GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr)};
+    if(input.h==INVALID_HANDLE_VALUE)return {};
+    LARGE_INTEGER length;
+    if(!GetFileSizeEx(input.h,&length)||length.QuadPart<16||length.QuadPart>emoji_png_limit)return {};
+    const auto size=static_cast<DWORD>(length.QuadPart);
+    Bytes bytes(size);
+    DWORD read=0;
+    if(!ReadFile(input.h,bytes.data(),size,&read,nullptr)||read!=size)return {};
+    return decode_media(std::move(bytes),false);
+}
+inline void write_emoji_cache(wchar_t* file,size_t separator,const Bytes& png){
+    file[separator]=L'\0';
+    const int status=SHCreateDirectoryExW(nullptr,file,nullptr);
+    file[separator]=L'\\';
+    if(status!=ERROR_SUCCESS&&status!=ERROR_ALREADY_EXISTS&&status!=ERROR_FILE_EXISTS)return;
+    CacheFileHandle output{CreateFileW(file,GENERIC_WRITE,0,nullptr,CREATE_ALWAYS,FILE_ATTRIBUTE_NORMAL,nullptr)};
+    if(output.h==INVALID_HANDLE_VALUE)return;
+    DWORD written=0;
+    const DWORD size=static_cast<DWORD>(png.size());
+    // This is replaceable public artwork, not user data. A partial cache
+    // entry is rejected by the normal decoder on the next read.
+    WriteFile(output.h,png.data(),size,&written,nullptr);
 }
 inline Media load(const std::wstring& path,bool gif){
     if(gif)return decode_media(fetch(L"upload.wikimedia.org",path,media_limit),true);
-    constexpr size_t png_limit=128*1024;
-    const auto file=emoji_cache_file(path);
-    if(!file.empty()){
-        std::error_code ec;
-        const auto length=std::filesystem::file_size(file,ec);
-        if(!ec&&length>=16&&length<=png_limit){
-            Bytes bytes(static_cast<size_t>(length));
-            std::ifstream input(file,std::ios::binary);
-            if(input.read(reinterpret_cast<char*>(bytes.data()),static_cast<std::streamsize>(bytes.size()))){
-                auto cached=decode_media(std::move(bytes),false);
-                if(!cached.png.empty())return cached;
-            }
-        }
+    wchar_t file[MAX_PATH];
+    size_t separator=0;
+    const bool cacheable=emoji_cache_file(path,file,separator);
+    if(cacheable){
+        auto cached=read_emoji_cache(file);
+        if(!cached.png.empty())return cached;
     }
-    auto result=decode_media(fetch(L"cdn.jsdelivr.net",path,png_limit),false);
-    if(!result.png.empty()&&!file.empty()){
-        std::error_code ec;
-        std::filesystem::create_directories(file.parent_path(),ec);
-        if(!ec){
-            // Cache loss never affects user data. A partial file is ignored
-            // on the next read, rather than creating a second cache system.
-            std::ofstream output(file,std::ios::binary|std::ios::trunc);
-            output.write(reinterpret_cast<const char*>(result.png.data()),static_cast<std::streamsize>(result.png.size()));
-        }
-    }
+    auto result=decode_media(fetch(L"cdn.jsdelivr.net",path,emoji_png_limit),false);
+    if(cacheable&&!result.png.empty())write_emoji_cache(file,separator,result.png);
     return result;
 }
 }
