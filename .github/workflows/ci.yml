@@ -38,6 +38,6 @@ jobs:
           if (!$msbuild) { throw 'MSBuild not found' }
           & $msbuild winui/RePastePreview.vcxproj /restore /m /p:Configuration=Release /p:Platform=x64
           if ($LASTEXITCODE -ne 0) { throw 'WinUI build failed' }
-      - name: Stage release payload
+      - name: Compile installer (no upload)
         shell: pwsh
-        run: .\scripts\stage-release.ps1 -Mode Standard
+        run: .\scripts\build-installer.ps1 -Mode Standard
