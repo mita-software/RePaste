@@ -21,22 +21,26 @@ inline bool valid_settings(const Settings& s) {
     return s.count >= 1 && s.count <= max_items && s.megabytes >= 1 &&
         s.megabytes <= max_history_bytes / (1024*1024) && s.exclusions.size() <= 4096;
 }
-inline bool save_settings(const Settings& s) {
+inline bool encode_settings_value(const Settings& s,std::vector<BYTE>& value) {
     if (!valid_settings(s)) return false;
     std::wstring text = std::to_wstring(s.count) + L"\n" + std::to_wstring(s.megabytes) +
         L"\n" + (s.thumbnails ? L"1\n" : L"0\n") + s.exclusions;
     DATA_BLOB plain{static_cast<DWORD>(text.size()*sizeof(wchar_t)),reinterpret_cast<BYTE*>(text.data())}, cipher{};
-    const BOOL protected_ok = CryptProtectData(&plain,L"RePaste preferences",nullptr,nullptr,nullptr,
+    const BOOL ok = CryptProtectData(&plain,L"RePaste preferences",nullptr,nullptr,nullptr,
         CRYPTPROTECT_UI_FORBIDDEN,&cipher);
     SecureZeroMemory(text.data(),text.size()*sizeof(wchar_t));
-    if (!protected_ok) return false;
+    if(!ok)return false;
+    struct Release { DATA_BLOB& blob; ~Release(){LocalFree(blob.pbData);} } release{cipher};
+    value.assign(cipher.pbData,cipher.pbData+cipher.cbData);return true;
+}
+inline bool save_settings(const Settings& s) {
+    std::vector<BYTE> cipher;if(!encode_settings_value(s,cipher))return false;
     HKEY key{};
     bool ok = RegCreateKeyExW(HKEY_CURRENT_USER,settings_key,0,nullptr,0,KEY_SET_VALUE,nullptr,&key,nullptr)==ERROR_SUCCESS;
     if (ok) {
-        ok = RegSetValueExW(key,settings_value,0,REG_BINARY,cipher.pbData,cipher.cbData)==ERROR_SUCCESS;
+        ok = RegSetValueExW(key,settings_value,0,REG_BINARY,cipher.data(),static_cast<DWORD>(cipher.size()))==ERROR_SUCCESS;
         RegCloseKey(key);
     }
-    LocalFree(cipher.pbData);
     return ok;
 }
 inline bool load_settings(Settings& s) {
