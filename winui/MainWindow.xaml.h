@@ -69,7 +69,8 @@ private:
     repaste::RecentKind selected_kind();
     uint64_t row_id();
     repaste::RecentKind plain_kind_{};
-    bool emoji_grid_{},emoji_loading_{};
+    int character_grid_{};
+    bool emoji_loading_{};
     int emoji_category_{};
     void sync_emoji_categories();
     Microsoft::UI::Xaml::Controls::ListViewBase result_list();
@@ -80,8 +81,8 @@ private:
     };
     std::vector<EmojiTile> emoji_tiles_;
     bool twemoji_grid() const;
-    void set_emoji_grid(bool enabled);
-    void update_emoji_tile(size_t index,Microsoft::UI::Xaml::FrameworkElement const& root);
+    void set_character_grid(int section);
+    void update_character_tile(size_t index,Microsoft::UI::Xaml::FrameworkElement const& root);
     winrt::fire_and_forget load_emoji_tiles();
     void render_extra();
     void sync_tabs();
