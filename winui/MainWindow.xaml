@@ -194,16 +194,30 @@
             </Grid.ColumnDefinitions>
             <FontIcon Glyph="&#xE721;" FontSize="14" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" AutomationProperties.AccessibilityView="Raw"/>
             <TextBox x:Name="Search" Grid.Column="1" MinWidth="0" PlaceholderText="Search clipboard" MaxLength="256" AutomationProperties.Name="Search" TextReadingOrder="DetectFromContent"/>
-            <ComboBox x:Name="EmojiSource" Grid.Column="2" Visibility="Collapsed" SelectedIndex="0" AutomationProperties.Name="Emoji source" MinWidth="0">
-                <ComboBoxItem Content="Windows"/>
-                <ComboBoxItem Content="Twemoji"/>
-            </ComboBox>
             <Button x:Name="OnlineSearch" Grid.Column="3" Content="Search" Visibility="Collapsed" AutomationProperties.Name="Search GIFs online"/>
             <ToggleButton x:Name="SearchAll" Grid.Column="4" Content="All" AutomationProperties.Name="Search all local non-secret content" ToolTipService.ToolTip="Search all local content"/>
         </Grid>
 
         <Grid x:Name="ResultsRow" Grid.Row="3">
-            <ListView x:Name="Items" SelectionMode="Single" Padding="0" ScrollViewer.VerticalScrollBarVisibility="Auto" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="*"/>
+            </Grid.RowDefinitions>
+            <ScrollViewer x:Name="EmojiCategoryScroll" Visibility="Collapsed" HorizontalScrollMode="Enabled"
+                          HorizontalScrollBarVisibility="Auto" VerticalScrollMode="Disabled" VerticalScrollBarVisibility="Disabled"
+                          Margin="0,0,0,6">
+                <StackPanel x:Name="EmojiCategories" Orientation="Horizontal" Spacing="4">
+                    <ToggleButton Content="All" Tag="0" CornerRadius="8" Padding="8,4" AutomationProperties.Name="All" IsChecked="True"/>
+                    <ToggleButton Content="Recent" Tag="1" CornerRadius="8" Padding="8,4" AutomationProperties.Name="Recent"/>
+                    <ToggleButton Content="Faces" Tag="2" CornerRadius="8" Padding="8,4" AutomationProperties.Name="Faces"/>
+                    <ToggleButton Content="People" Tag="3" CornerRadius="8" Padding="8,4" AutomationProperties.Name="People"/>
+                    <ToggleButton Content="Nature" Tag="4" CornerRadius="8" Padding="8,4" AutomationProperties.Name="Nature"/>
+                    <ToggleButton Content="Food" Tag="5" CornerRadius="8" Padding="8,4" AutomationProperties.Name="Food"/>
+                    <ToggleButton Content="Activities" Tag="6" CornerRadius="8" Padding="8,4" AutomationProperties.Name="Activities"/>
+                    <ToggleButton Content="Objects" Tag="7" CornerRadius="8" Padding="8,4" AutomationProperties.Name="Objects and hearts"/>
+                </StackPanel>
+            </ScrollViewer>
+            <ListView x:Name="Items" Grid.Row="1" SelectionMode="Single" Padding="0" ScrollViewer.VerticalScrollBarVisibility="Auto" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
                 <ListView.ItemsPanel>
                     <ItemsPanelTemplate><ItemsStackPanel Orientation="Vertical"/></ItemsPanelTemplate>
                 </ListView.ItemsPanel>
@@ -256,7 +270,7 @@
                     </Style>
                 </ListView.ItemContainerStyle>
             </ListView>
-            <TextBlock x:Name="EmptyState" Text="No items. Copy something or change the search." TextWrapping="Wrap"
+            <TextBlock x:Name="EmptyState" Grid.Row="1" Text="No items. Copy something or change the search." TextWrapping="Wrap"
                        TextAlignment="Center" Margin="16" HorizontalAlignment="Center" VerticalAlignment="Center"
                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" IsHitTestVisible="False"/>
         </Grid>
