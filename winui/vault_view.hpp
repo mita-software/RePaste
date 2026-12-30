@@ -1,6 +1,7 @@
 #pragma once
 #include "pch.h"
 #include <microsoft.ui.xaml.window.h>
+#include <winrt/Windows.UI.Text.h>
 #include "../src/backup_sections.hpp"
 #include "../src/frontend.hpp"
 #include "../src/search.hpp"
@@ -106,7 +107,7 @@ class VaultView {
             if(ok){recovered_=recovery;editor_page();}else message(L"Could not unlock. Check credentials or try again later.");
         };
         unlock.Click([submit](auto const&,auto const&){submit();});
-        credential.KeyDown([submit](auto const&,Input::KeyRoutedEventArgs const& e){
+        credential.PreviewKeyDown([submit](auto const&,Input::KeyRoutedEventArgs const& e){
             if(e.Key()==Windows::System::VirtualKey::Enter){e.Handled(true);submit();}
         });
         credential.Focus(FocusState::Programmatic);
@@ -125,6 +126,7 @@ class VaultView {
         co_await ui;
         hello_busy_=false;
         if(!visible_||closing_||epoch!=security_epoch_)co_return;
+        if(GetForegroundWindow()!=hwnd_){repaste::frontend::dismiss();co_return;}
         if(success&&store_.unlock_hello(proof)){recovered_=false;editor_page();}
         else message(L"Windows Hello could not unlock the vault. Retry or use your recovery password.");
     }
@@ -156,6 +158,7 @@ class VaultView {
         }
         hello_busy_=false;
         if(!visible_||closing_||epoch!=security_epoch_)co_return;
+        if(GetForegroundWindow()!=hwnd_){repaste::frontend::dismiss();co_return;}
         if(store_.exists()&&store_.expired()){lock();co_return;}
         if(success&&store_.configure(mode,pin,recovery,seconds,current,recovered,verify_hello?&proof:nullptr,
             mode==repaste::VaultMode::hello?&enrollment:nullptr)){
@@ -274,7 +277,8 @@ class VaultView {
         const auto result=paste?repaste::frontend::paste_secret(hwnd_,destination_,*value,clipboard_seconds_):
             repaste::frontend::copy_secret(hwnd_,*value,clipboard_seconds_)?repaste::frontend::SecretTransfer::copied:repaste::frontend::SecretTransfer::failed;
         transferring_=false;
-        if(result==repaste::frontend::SecretTransfer::pasted||(!paste&&result==repaste::frontend::SecretTransfer::copied)){
+        if(result==repaste::frontend::SecretTransfer::pasted||
+            (result==repaste::frontend::SecretTransfer::copied&&(!paste||GetForegroundWindow()!=hwnd_))){
             repaste::frontend::dismiss();return;
         }
         message(result==repaste::frontend::SecretTransfer::copied?L"Automatic paste not confirmed. Value copied privately.":L"Original destination unavailable. Use Copy instead.");
@@ -287,9 +291,9 @@ class VaultView {
     void quick_save_page(){
         if(!ready()||pending_secret_.empty())return;
         page(L"Save as secret");
-        auto name=text(root_,L"Name",200);
+        auto name=text(root_,L"Name",200);title_=name;
         const bool multiline=pending_secret_.find_first_of(L"\r\n")!=std::wstring::npos;
-        name.Text(hstring(std::wstring(multiline?L"Secure note":L"Secret")+L" ("+std::to_wstring(pending_secret_.size())+L" characters)"));
+        name.Text(hstring(std::wstring(multiline?L"Secure note":L"Password")+L" ("+std::to_wstring(pending_secret_.size())+L" characters)"));
         label(root_,L"The value stays hidden. The original remains in clipboard history.");
         StackPanel actions;actions.Orientation(Orientation::Horizontal);actions.Spacing(8);root_.Children().Append(actions);
         auto save_button=button(actions,L"Save"),cancel=button(actions,L"Cancel");
@@ -305,7 +309,7 @@ class VaultView {
             clear_pending();editor_page();message(L"Saved");
         };
         save_button.Click([submit](auto const&,auto const&){submit();});
-        name.KeyDown([submit](auto const&,Input::KeyRoutedEventArgs const& e){if(e.Key()==Windows::System::VirtualKey::Enter){e.Handled(true);submit();}});
+        name.PreviewKeyDown([submit](auto const&,Input::KeyRoutedEventArgs const& e){if(e.Key()==Windows::System::VirtualKey::Enter){e.Handled(true);submit();}});
         cancel.Click([this](auto const&,auto const&){clear_pending();editor_page();});
         activity();name.Focus(FocusState::Programmatic);name.SelectAll();
     }
@@ -382,6 +386,48 @@ class VaultView {
     }
 
 public:
+    // Backup/restore asks for local authentication in Settings; the vault is
+    // locked again immediately after the single authenticated operation.
+    Windows::Foundation::IAsyncOperation<bool> authorize_backup(XamlRoot const& root,HWND owner){
+        if(visible_||hello_busy_||closing_)co_return false;
+        if(!opened_){opened_=true;valid_=store_.open_local();}
+        if(!valid_)co_return false;
+        if(!store_.exists()||store_.mode()==repaste::VaultMode::open)co_return true;
+        store_.lock();
+        const auto epoch=security_epoch_;
+        const auto mode=store_.mode();
+        ContentDialog dialog;dialog.XamlRoot(root);
+        dialog.Title(box_value(L"Unlock Secrets"));
+        dialog.PrimaryButtonText(mode==repaste::VaultMode::hello?L"Windows Hello":L"Unlock");
+        dialog.SecondaryButtonText(L"Recovery password");dialog.CloseButtonText(L"Cancel");
+        PasswordBox pin;pin.Header(box_value(L"RePaste PIN"));pin.MaxLength(12);pin.PasswordRevealMode(PasswordRevealMode::Hidden);
+        if(mode==repaste::VaultMode::pin)dialog.Content(pin);
+        else {TextBlock note;note.Text(L"Authenticate to include Secrets.");note.TextWrapping(TextWrapping::Wrap);dialog.Content(note);}
+        const auto answer=co_await dialog.ShowAsync();
+        std::wstring credential=pin.Password().c_str();pin.Password(L"");
+        struct Wipe{std::wstring& s;~Wipe(){repaste::vault_crypto::wipe(s);}} wipe{credential};
+        if(epoch!=security_epoch_||closing_||visible_||answer==ContentDialogResult::None)co_return false;
+        if(answer==ContentDialogResult::Secondary){
+            ContentDialog recover;recover.XamlRoot(root);recover.Title(box_value(L"Recovery password"));
+            recover.PrimaryButtonText(L"Unlock");recover.CloseButtonText(L"Cancel");
+            PasswordBox field;field.MaxLength(256);field.PasswordRevealMode(PasswordRevealMode::Hidden);recover.Content(field);
+            const auto result=co_await recover.ShowAsync();
+            repaste::vault_crypto::wipe(credential);credential=field.Password().c_str();field.Password(L"");
+            if(epoch!=security_epoch_||closing_||visible_||result!=ContentDialogResult::Primary)co_return false;
+            co_return store_.unlock(credential,true);
+        }
+        if(mode==repaste::VaultMode::pin)co_return store_.unlock(credential);
+        hello_busy_=true;
+        const auto envelope=store_.hello_envelope();
+        repaste::vault_crypto::SecretKey proof;
+        winrt::apartment_context ui;
+        bool success=false;co_await winrt::resume_background();
+        try{success=repaste::hello::unwrap(envelope,owner,proof);}catch(...){}
+        co_await ui;hello_busy_=false;
+        if(epoch!=security_epoch_||closing_||visible_)co_return false;
+        co_return success&&store_.unlock_hello(proof);
+    }
+    void end_backup_access(){if(!visible_)store_.lock();}
     bool stage_restore_backup(const repaste::backup::Prepared& prepared,repaste::backup::Bytes& out){
         if(!opened_){opened_=true;valid_=store_.open_local();}
         if(!valid_)return false;
@@ -391,7 +437,8 @@ public:
             const bool ok=store_.stage_restore_file(prepared.secret_items,prepared.vault_mode,prepared.vault_timeout,out);
             store_.lock();return ok;
         }
-        return ready()&&store_.stage_restore_file(prepared.secret_items,prepared.vault_mode,prepared.vault_timeout,out);
+        const bool ok=store_.unlocked()&&!store_.expired()&&store_.stage_restore_file(prepared.secret_items,prepared.vault_mode,prepared.vault_timeout,out);
+        end_backup_access();return ok;
     }
     bool export_backup(repaste::backup::SecretBytes& out){
         if(!opened_){opened_=true;valid_=store_.open_local();}
@@ -408,7 +455,8 @@ public:
             const bool ok=repaste::backup::encode_secrets(store_,out);
             store_.lock();return ok;
         }
-        return ready()&&repaste::backup::encode_secrets(store_,out);
+        const bool ok=store_.unlocked()&&!store_.expired()&&repaste::backup::encode_secrets(store_,out);
+        end_backup_access();return ok;
     }
     void show(ContentControl const& host,HWND hwnd,ElementTheme theme,repaste::frontend::PasteTarget destination,
         DataTemplate const& card_template,Style const& card_container,std::wstring& pending){
@@ -424,6 +472,8 @@ public:
         visible_=true;auth_page();
     }
     bool active()const{return visible_;}
+    bool browsing()const{return list_page_;}
+    void focus_search(){if(list_page_&&search_)search_.Focus(FocusState::Programmatic);}
     bool busy()const{return hello_busy_||transferring_;}
     void remask(){if(secret_)secret_.PasswordRevealMode(PasswordRevealMode::Hidden);}
     bool handle_key(Input::KeyRoutedEventArgs const& e){
