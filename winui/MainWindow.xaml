@@ -12,6 +12,7 @@
                 <Setter Property="MinHeight" Value="0"/>
             </Style>
             <Style x:Key="SectionButton" TargetType="Button">
+                <Setter Property="CornerRadius" Value="8"/>
                 <Setter Property="Background" Value="Transparent"/>
                 <Setter Property="BorderThickness" Value="0"/>
                 <Setter Property="Padding" Value="0"/>
@@ -65,7 +66,7 @@
                         <Border x:Name="PromptsIndicator" Width="14" Height="3" CornerRadius="1.5" VerticalAlignment="Bottom" HorizontalAlignment="Center" Background="{ThemeResource AccentFillColorDefaultBrush}" Visibility="Collapsed"/>
                     </Grid>
                 </Button>
-                <Button x:Name="SecretsButton" Style="{StaticResource SmallIconButton}" Width="36" Height="34" AutomationProperties.Name="Secrets" ToolTipService.ToolTip="Secrets"><FontIcon Glyph="&#xE72E;" FontSize="17"/></Button>
+                <Button x:Name="SecretsButton" Style="{StaticResource SectionButton}" AutomationProperties.Name="Secrets" ToolTipService.ToolTip="Secrets"><FontIcon Glyph="&#xE72E;" FontSize="17"/></Button>
                 <Button x:Name="RecentTab" Style="{StaticResource SectionButton}" AutomationProperties.Name="Recent" ToolTipService.ToolTip="Recent">
                     <Grid Width="24" Height="28">
                         <FontIcon Glyph="&#xE823;" FontSize="17" VerticalAlignment="Center" Margin="0,0,0,5"/>
@@ -121,8 +122,9 @@
             <ListView x:Name="Items" SelectionMode="Single" Padding="0">
                 <ListView.ItemTemplate>
                     <DataTemplate>
+                        <Grid Height="84">
                         <Border CornerRadius="6" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" Padding="6" ContextRequested="card_context">
-                            <Grid ColumnSpacing="4" MinHeight="48">
+                            <Grid ColumnSpacing="4">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="Auto"/>
@@ -134,11 +136,15 @@
                                             <ColumnDefinition Width="*"/>
                                         </Grid.ColumnDefinitions>
                                         <TextBlock x:Name="CardNumber" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Top" Margin="0,2,0,0" MinWidth="10" AutomationProperties.AccessibilityView="Raw"/>
-                                        <StackPanel Grid.Column="1" Spacing="4" VerticalAlignment="Center">
-                                            <Image x:Name="CardPreview" Visibility="Collapsed" MaxHeight="112" MaxWidth="240" Stretch="Uniform" HorizontalAlignment="Left" AutomationProperties.Name="Selected item preview"/>
-                                            <TextBlock Text="{Binding}" TextWrapping="WrapWholeWords" MaxLines="3"
-                                                       TextTrimming="CharacterEllipsis" TextReadingOrder="DetectFromContent"/>
-                                        </StackPanel>
+                                        <Grid Grid.Column="1" VerticalAlignment="Center" ColumnSpacing="6">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="Auto"/>
+                                                <ColumnDefinition Width="*"/>
+                                            </Grid.ColumnDefinitions>
+                                            <Image x:Name="CardPreview" Visibility="Collapsed" MaxHeight="56" MaxWidth="88" Stretch="Uniform" HorizontalAlignment="Left" AutomationProperties.Name="Item preview"/>
+                                            <TextBlock Grid.Column="1" Text="{Binding}" TextWrapping="WrapWholeWords" MaxLines="3"
+                                                       TextTrimming="CharacterEllipsis" TextReadingOrder="DetectFromContent" VerticalAlignment="Center"/>
+                                        </Grid>
                                     </Grid>
                                 </Grid>
                                 <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
@@ -151,6 +157,8 @@
                                 </StackPanel>
                             </Grid>
                         </Border>
+                        <Border x:Name="CardSelectionBorder" CornerRadius="6" BorderThickness="2" BorderBrush="{ThemeResource TextFillColorPrimaryBrush}" Visibility="Collapsed" IsHitTestVisible="False"/>
+                        </Grid>
                     </DataTemplate>
                 </ListView.ItemTemplate>
                 <ListView.ItemContainerStyle>
