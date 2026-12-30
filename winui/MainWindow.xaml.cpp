@@ -961,7 +961,7 @@ void MainWindow::settings_page(){
         TextBlock t;t.Text(value);t.FontSize(16);t.FontWeight(Windows::UI::Text::FontWeights::SemiBold());
         t.Margin(Thickness{0,8,0,0});page.Children().Append(t);
     };
-    auto card=[&](StackPanel const& page,const wchar_t* title,const wchar_t* detail,UIElement const& control){
+    auto card=[&](StackPanel const& page,const wchar_t* title,const wchar_t* detail,FrameworkElement const& control){
         Border border;border.Style(card_style);
         Grid row;row.ColumnSpacing(16);
         ColumnDefinition label;label.Width(GridLength{1,GridUnitType::Star});row.ColumnDefinitions().Append(label);
@@ -971,10 +971,8 @@ void MainWindow::settings_page(){
         name.TextWrapping(TextWrapping::Wrap);text.Children().Append(name);
         if(*detail){TextBlock description;description.Style(description_style);description.Text(detail);text.Children().Append(description);}
         row.Children().Append(text);
-        if(auto element=control.try_as<FrameworkElement>()){
-            element.VerticalAlignment(VerticalAlignment::Center);element.MaxWidth(220);
-            Automation::AutomationProperties::SetName(element,title);
-        }
+        control.VerticalAlignment(VerticalAlignment::Center);control.MaxWidth(220);
+        Automation::AutomationProperties::SetName(control,title);
         Grid::SetColumn(control,1);row.Children().Append(control);
         border.Child(row);page.Children().Append(border);
     };
