@@ -4,6 +4,23 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
     <Grid x:Name="Root" Background="{ThemeResource ApplicationPageBackgroundThemeBrush}" Padding="10" RowSpacing="8">
         <Grid.Resources>
+            <DataTemplate x:Key="SecretCardTemplate">
+                <Border Height="84" CornerRadius="6" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                        BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" Padding="12,8">
+                    <Grid>
+                        <StackPanel VerticalAlignment="Center" Spacing="4">
+                            <TextBlock Text="{Binding}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"
+                                       TextReadingOrder="DetectFromContent" MaxLines="1"/>
+                            <TextBlock Text="••••••••" Foreground="{ThemeResource TextFillColorSecondaryBrush}" FontSize="14"/>
+                        </StackPanel>
+                    </Grid>
+                </Border>
+            </DataTemplate>
+            <Style x:Key="SecretCardContainer" TargetType="ListViewItem">
+                <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                <Setter Property="Padding" Value="0"/>
+                <Setter Property="Margin" Value="0,0,16,6"/>
+            </Style>
             <Style x:Key="SmallIconButton" TargetType="Button">
                 <Setter Property="Background" Value="Transparent"/>
                 <Setter Property="BorderThickness" Value="0"/>
@@ -87,6 +104,7 @@
                             <RowDefinition Height="6"/>
                         </Grid.RowDefinitions>
                         <FontIcon FontFamily="Segoe Fluent Icons" Glyph="&#xE72E;" FontSize="18" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        <Border x:Name="SecretsIndicator" Grid.Row="1" Width="14" Height="3" CornerRadius="1.5" VerticalAlignment="Center" HorizontalAlignment="Center" Background="{ThemeResource AccentFillColorDefaultBrush}" Visibility="Collapsed"/>
                     </Grid>
                 </Button>
                 <Button x:Name="RecentTab" Style="{StaticResource SectionButton}" AutomationProperties.Name="Recent" ToolTipService.ToolTip="Recent">
@@ -142,7 +160,7 @@
             </StackPanel>
         </ScrollViewer>
 
-        <Grid Grid.Row="2" ColumnSpacing="4">
+        <Grid x:Name="SearchRow" Grid.Row="2" ColumnSpacing="4">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="Auto"/>
                 <ColumnDefinition Width="*"/>
@@ -160,7 +178,7 @@
             <ToggleButton x:Name="SearchAll" Grid.Column="4" Content="All" AutomationProperties.Name="Search all local non-secret content" ToolTipService.ToolTip="Search all local content"/>
         </Grid>
 
-        <Grid Grid.Row="3">
+        <Grid x:Name="ResultsRow" Grid.Row="3">
             <ListView x:Name="Items" SelectionMode="Single" Padding="0" ScrollViewer.VerticalScrollBarVisibility="Auto" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
                 <ListView.ItemTemplate>
                     <DataTemplate>
@@ -215,6 +233,9 @@
                        TextAlignment="Center" Margin="16" HorizontalAlignment="Center" VerticalAlignment="Center"
                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" IsHitTestVisible="False"/>
         </Grid>
+
+        <ContentControl x:Name="SecretsHost" Grid.Row="2" Grid.RowSpan="2" Visibility="Collapsed"
+                        HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"/>
 
         <TextBlock x:Name="Status" Grid.Row="4" Visibility="Collapsed" TextWrapping="Wrap" FontSize="12"
                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
