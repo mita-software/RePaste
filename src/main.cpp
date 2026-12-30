@@ -19,6 +19,7 @@
 #include "settings.hpp"
 #include "resource.h"
 #include "frontend.hpp"
+#include "restore_commit.hpp"
 
 namespace {
 constexpr UINT tray_message = WM_APP + 1, storage_message = WM_APP + 2, winv_message = WM_APP + 3, thumbnail_message = WM_APP + 4;
@@ -909,6 +910,16 @@ static int start_core(HINSTANCE instance, repaste::frontend::PanelView* view) {
     instance_mutex = CreateMutexW(nullptr, FALSE, L"Local\\RePastePhase0Prototype");
     if (!instance_mutex) return 1;
     if (GetLastError() == ERROR_ALREADY_EXISTS) { CloseHandle(instance_mutex); instance_mutex = nullptr; return 2; }
+    // Resolve only an interrupted restore, before opening the existing stores.
+    try {
+        std::filesystem::path folder;
+        if (!repaste::backup::restore::local_folder(folder)||!repaste::backup::restore::recover(folder)) {
+            MessageBoxW(nullptr,L"An interrupted restore could not be resolved. Check access to RePaste data and start again.",L"RePaste",MB_OK|MB_ICONERROR);
+            CloseHandle(instance_mutex);instance_mutex=nullptr;return 1;
+        }
+    } catch(...) {
+        CloseHandle(instance_mutex);instance_mutex=nullptr;return 1;
+    }
     frontend_view = view;
     if (!view) SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     taskbar_created = RegisterWindowMessageW(L"TaskbarCreated");
@@ -991,6 +1002,57 @@ bool set_startup(bool enabled){
         status=command.empty()?ERROR_INVALID_DATA:RegSetValueExW(key,run_value,0,REG_SZ,reinterpret_cast<const BYTE*>(command.c_str()),static_cast<DWORD>((command.size()+1)*sizeof(wchar_t)));
     }else status=RegDeleteValueW(key,run_value);
     RegCloseKey(key);return status==ERROR_SUCCESS||(!enabled&&status==ERROR_FILE_NOT_FOUND);
+}
+
+bool restore_and_exit(const backup::Archive& archive,const backup::Prepared& prepared,std::vector<BYTE> vault_file){
+    if(shutting_down)return false;
+    const bool clipboard=archive.has(backup::history)||archive.has(backup::pinned);
+    const bool preferences=archive.has(backup::settings);
+    if((clipboard||preferences)&&!persistent&&!(archive.has(backup::history)&&archive.has(backup::pinned)))return false;
+    if(clipboard&&!preferences&&settings_unreadable)return false;
+    auto replacement=backup::prepare_history_replacement(archive,prepared,history);
+    if(clipboard&&!replacement)return false;
+    if(archive.has(backup::secrets)&&vault_file.empty())return false;
+    // Never let the next startup silently evict unselected or restored records.
+    if(clipboard||preferences){
+        const auto& records=clipboard?replacement->items:history;
+        const auto& limits=preferences?prepared.preferences.clipboard:settings;
+        size_t count=0,bytes=0;
+        for(const auto& item:records)if(!item.pinned){++count;bytes+=item.bytes();}
+        if(count>limits.count||bytes>size_t(limits.megabytes)*1024*1024)return false;
+    }
+    // The confirmed operation closes RePaste. Stop the existing writer before
+    // publishing; no live data is mutated while any store is still in use.
+    shutting_down=true;
+    if(frontend_view)frontend_view->secure_lock();
+    ::hide();
+    if(listening){RemoveClipboardFormatListener(panel);listening=false;}
+    if(hotkey_registered){UnregisterHotKey(panel,hotkey_id);hotkey_registered=false;}
+    disable_winv();
+    if(registered){Shell_NotifyIconW(NIM_DELETE,&tray);registered=false;}
+    store.stop();
+    auto result=backup::restore::Result::unchanged;
+    try {
+        std::filesystem::path folder;
+        auto staged=backup::stage_content_files(archive,prepared,replacement.get());
+        if(staged&&backup::restore::local_folder(folder)){
+            staged->vault_file.swap(vault_file);
+            backup::restore::Values values;
+            if(backup::restore::prepare_values(*staged,preferences?&prepared.preferences:nullptr,startup_command(),values))
+                result=backup::restore::commit(folder,values);
+        }
+    } catch(...) {
+        // A real interruption during publication leaves the encrypted undo file.
+        // Startup will resolve it before any store is opened.
+        result=backup::restore::Result::recovery_required;
+    }
+    const auto message=result==backup::restore::Result::success?
+        L"Restore complete. Open RePaste again to use the restored data.":
+        result==backup::restore::Result::unchanged?
+        L"Restore could not be completed. Your previous data was kept. Open RePaste again.":
+        L"Restore was interrupted. Open RePaste again to resolve it before using your data.";
+    MessageBoxW(nullptr,message,L"RePaste",MB_OK|(result==backup::restore::Result::success?MB_ICONINFORMATION:MB_ICONERROR));
+    DestroyWindow(panel);return true;
 }
 bool paste(bool copy_only, bool plain) { return !shutting_down&&::use_selection(copy_only,plain); }
 bool paste_text(const std::wstring& text,bool copy_only) {
