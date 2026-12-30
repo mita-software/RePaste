@@ -1430,6 +1430,7 @@ winrt::fire_and_forget MainWindow::restore_backup(TextBlock status){
     }
 }
 
+void MainWindow::open_prompts(){open_manager();}
 void MainWindow::open_manager(std::wstring prefill) {
     core::dismiss();
     ensure_prompts();
