@@ -78,8 +78,10 @@ MainWindow::MainWindow() {
             number.Text(index<9?hstring(std::to_wstring(index+1)):hstring{});
             number.Visibility(index<9?Visibility::Visible:Visibility::Collapsed);
         }
-        if(preview&&!loading_&&shown_&&index==Items().SelectedIndex()&&preview_source_&&
-            (displayed_thumbnail_==row_id()||media_id_==row_id()))attach_card_preview(preview);
+        if(preview&&!loading_&&shown_){
+            if(kinds_[size_t(index)]==repaste::RecentKind::clipboard)update_card_thumbnail(size_t(index),preview);
+            else if(index==Items().SelectedIndex()&&preview_source_&&media_id_==row_id())attach_card_preview(preview);
+        }
         const auto pin=root.FindName(L"CardPin").try_as<Button>();
         const auto icon=root.FindName(L"CardPinIcon").try_as<FontIcon>();
         if(!pin||!icon)return;
@@ -163,7 +165,7 @@ void MainWindow::hide_panel() {
     loading_=true;SearchAll().IsChecked(box_value(false).as<Windows::Foundation::IReference<bool>>());loading_=false;
     AppWindow().Hide();
     loading_=true;++results_epoch_;Items().Items().Clear();visible_.clear();pins_.clear();kinds_.clear();Search().Text(L"");loading_=false;
-    set_card_preview(nullptr);displayed_thumbnail_=0;
+    set_card_preview(nullptr);
 }
 void MainWindow::secure_lock() { vault_.hide(); }
 void MainWindow::exit_app() { exiting_=true; vault_.close(); recent_.stop(); attachment_clipboard_.close(); if(manager_)manager_.Close(); Close(); Application::Current().Exit(); }
@@ -253,21 +255,28 @@ void MainWindow::selection_changed(){
     else if(preview_source_)set_card_preview(preview_source_);
     thumbnail_ready();
 }
-void MainWindow::thumbnail_ready() {
-    if(!search_all_&&(section_==7||(section_==4&&EmojiSource().SelectedIndex()==1)))return;
-    const auto id=selection();
-    if(id!=displayed_thumbnail_) {
-        set_card_preview(nullptr);displayed_thumbnail_=0;
-    }
-    if(!id||id==displayed_thumbnail_||!shown_)return;
-    const auto* image=core::thumbnail(id);
+void MainWindow::update_card_thumbnail(size_t index,Image const& target){
+    if(index>=visible_.size()||kinds_[index]!=repaste::RecentKind::clipboard||target.Source())return;
+    const auto* image=core::thumbnail(visible_[index]);
     if(!image||image->pixels.empty())return;
     Media::Imaging::WriteableBitmap bitmap(static_cast<int>(image->width),static_cast<int>(image->height));
     auto buffer=bitmap.PixelBuffer();
     std::memcpy(buffer.data(),image->pixels.data(),image->pixels.size());
     for(size_t i=3;i<image->pixels.size();i+=4)buffer.data()[i]=255;
     bitmap.Invalidate();
-    displayed_thumbnail_=id;set_card_preview(bitmap);
+    target.Source(bitmap);target.Visibility(Visibility::Visible);
+}
+void MainWindow::thumbnail_ready(){
+    if(!shown_||loading_)return;
+    // Only realized containers request work. The existing worker processes one
+    // image at a time and calls this method again when that image is ready.
+    for(size_t i=0;i<visible_.size();++i){
+        if(kinds_[i]!=repaste::RecentKind::clipboard)continue;
+        if(auto container=Items().ContainerFromIndex(static_cast<int>(i)).try_as<ListViewItem>())
+            if(auto root=container.ContentTemplateRoot().try_as<FrameworkElement>())
+                if(auto preview=root.FindName(L"CardPreview").try_as<Image>())
+                    update_card_thumbnail(i,preview);
+    }
 }
 void MainWindow::key_down(Input::KeyRoutedEventArgs const& e) {
     using Windows::System::VirtualKey;
@@ -491,7 +500,7 @@ void MainWindow::transfer(bool copy_only,bool plain) {
 void MainWindow::clear_media(){
     ++media_epoch_;media_id_=0;media_={};
     if(media_bitmap_){media_bitmap_.Stop();media_bitmap_=nullptr;}
-    set_card_preview(nullptr);displayed_thumbnail_=0;
+    set_card_preview(nullptr);
 }
 void MainWindow::render_gifs(){
     if(loading_)return;
