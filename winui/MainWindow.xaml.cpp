@@ -192,7 +192,7 @@ MainWindow::MainWindow() {
     });
     ClosePanelButton().Click([this](auto const&,auto const&){core::dismiss();});
     SecretsButton().Click([this](auto const&,auto const&){show_secrets();});
-    for(const auto& view:{Items().as<ListViewBase>(),EmojiItems().as<ListViewBase>()}){
+    for(const auto& view:{Items().as<ListViewBase>(),EmojiItems().as<ListViewBase>(),KaomojiItems().as<ListViewBase>()}){
     view.SelectionChanged([this](Windows::Foundation::IInspectable const& sender,auto const&){
         if(!loading_&&sender.try_as<ListViewBase>()==result_list())selection_changed();
     });
@@ -210,8 +210,8 @@ MainWindow::MainWindow() {
         if(index<0||static_cast<size_t>(index)>=kinds_.size())return;
         if(auto outline=root.FindName(L"CardSelectionBorder").try_as<Border>())
             outline.Visibility(index==result_list().SelectedIndex()?Visibility::Visible:Visibility::Collapsed);
-        if(emoji_grid_){
-            update_emoji_tile(size_t(index),root);
+        if(character_grid_){
+            update_character_tile(size_t(index),root);
             if(!loading_)load_emoji_tiles();
             return;
         }
@@ -448,7 +448,7 @@ void MainWindow::thumbnail_ready(){
             if(auto root=container.ContentTemplateRoot().try_as<FrameworkElement>()){
                 if(auto outline=root.FindName(L"CardSelectionBorder").try_as<Border>())
                     outline.Visibility(static_cast<int>(i)==result_list().SelectedIndex()?Visibility::Visible:Visibility::Collapsed);
-                if(emoji_grid_)update_emoji_tile(i,root);
+                if(character_grid_)update_character_tile(i,root);
                 else if(kinds_[i]==repaste::RecentKind::clipboard)
                     if(auto preview=root.FindName(L"CardPreview").try_as<Image>())
                         update_card_thumbnail(i,preview);
@@ -514,12 +514,13 @@ void MainWindow::key_down(Input::KeyRoutedEventArgs const& e) {
         if(shift&&!ctrl){plain_id_=row_id();plain_kind_=selected_kind();}else transfer(ctrl);
     } else if(!in_combo&&!ctrl&&!alt&&!shift&&!visible_.empty()&&
         (key==VirtualKey::Up||key==VirtualKey::Down||
-         (emoji_grid_&&(!in_search||Search().Text().empty())&&(key==VirtualKey::Left||key==VirtualKey::Right)))) {
+         (character_grid_&&(!in_search||Search().Text().empty())&&(key==VirtualKey::Left||key==VirtualKey::Right)))) {
         int columns=1;
-        if(emoji_grid_){
+        if(character_grid_){
+            const double width=character_grid_==5?112:56;
             if(auto panel=result_list().ItemsPanelRoot().try_as<ItemsWrapGrid>())
-                columns=std::max(1,static_cast<int>(panel.ActualWidth()/56));
-            else columns=std::max(1,static_cast<int>((result_list().ActualWidth()-16)/56));
+                columns=std::max(1,static_cast<int>(panel.ActualWidth()/width));
+            else columns=std::max(1,static_cast<int>((result_list().ActualWidth()-16)/width));
         }
         const int delta=key==VirtualKey::Up?-columns:key==VirtualKey::Down?columns:key==VirtualKey::Left?-1:1;
         const int next=std::clamp(result_list().SelectedIndex()+delta,0,static_cast<int>(visible_.size())-1);
@@ -658,36 +659,39 @@ void MainWindow::sync_tabs(){
     EmojiCategories().Visibility(!search_all_&&section_==4?Visibility::Visible:Visibility::Collapsed);
     sync_emoji_categories();
     OnlineSearch().Visibility(!search_all_&&section_==7?Visibility::Visible:Visibility::Collapsed);
-    set_emoji_grid(!search_all_&&section_==4);
+    set_character_grid(!search_all_&&section_>=4&&section_<=6?section_:0);
 }
 bool MainWindow::twemoji_grid() const{
-    return emoji_grid_&&section_==4&&!search_all_&&preferences_.emoji==1;
+    return character_grid_==4&&section_==4&&!search_all_&&preferences_.emoji==1;
 }
 ListViewBase MainWindow::result_list(){
-    return emoji_grid_?EmojiItems().as<ListViewBase>():Items().as<ListViewBase>();
+    if(character_grid_==5)return KaomojiItems().as<ListViewBase>();
+    return character_grid_?EmojiItems().as<ListViewBase>():Items().as<ListViewBase>();
 }
-void MainWindow::set_emoji_grid(bool enabled){
-    if(emoji_grid_==enabled)return;
-    // Both controls have their own fixed container type and virtualized layout.
-    // Clear the outgoing rows before switching the active selection model.
+void MainWindow::set_character_grid(int section){
+    if(character_grid_==section)return;
+    // Fixed controls: no runtime template or items-panel replacement.
     result_list().Items().Clear();
-    emoji_grid_=enabled;
-    Items().Visibility(enabled?Visibility::Collapsed:Visibility::Visible);
-    EmojiItems().Visibility(enabled?Visibility::Visible:Visibility::Collapsed);
+    character_grid_=section;
+    Items().Visibility(!section?Visibility::Visible:Visibility::Collapsed);
+    EmojiItems().Visibility(section==4||section==6?Visibility::Visible:Visibility::Collapsed);
+    KaomojiItems().Visibility(section==5?Visibility::Visible:Visibility::Collapsed);
 }
-void MainWindow::update_emoji_tile(size_t index,FrameworkElement const& root){
-    if(!emoji_grid_||index>=visible_.size())return;
-    const auto* ch=repaste::local_character(repaste::RecentKind::emoji,visible_[index]);
+void MainWindow::update_character_tile(size_t index,FrameworkElement const& root){
+    if(!character_grid_||index>=visible_.size()||index>=kinds_.size())return;
+    const auto* ch=repaste::local_character(kinds_[index],visible_[index]);
     const auto glyph=root.FindName(L"EmojiGlyph").try_as<TextBlock>();
     const auto artwork=root.FindName(L"EmojiArtwork").try_as<Image>();
     if(!ch||!glyph||!artwork)return;
     Automation::AutomationProperties::SetName(root,ch->name);
     ToolTipService::SetToolTip(root,box_value(hstring(ch->name)));
-    const auto found=std::find_if(emoji_tiles_.begin(),emoji_tiles_.end(),[&](const auto& entry){return entry.id==ch->id;});
+    glyph.FontSize(character_grid_==5?14:30);
+    glyph.FontFamily(Media::FontFamily(character_grid_==4?L"Segoe UI Emoji":L"Segoe UI"));
     if(!twemoji_grid()){
         artwork.Source(nullptr);artwork.Visibility(Visibility::Collapsed);
         glyph.Text(ch->value);glyph.Visibility(Visibility::Visible);return;
     }
+    const auto found=std::find_if(emoji_tiles_.begin(),emoji_tiles_.end(),[&](const auto& entry){return entry.id==ch->id;});
     const bool loaded=found!=emoji_tiles_.end()&&found->bitmap;
     artwork.Source(loaded?found->bitmap.as<Media::ImageSource>():Media::ImageSource{nullptr});
     artwork.Visibility(loaded?Visibility::Visible:Visibility::Collapsed);
@@ -737,7 +741,7 @@ winrt::fire_and_forget MainWindow::load_emoji_tiles(){
         emoji_tiles_.push_back(std::move(entry));
         for(size_t i=0;i<visible_.size();++i)if(visible_[i]==id)
             if(auto container=result_list().ContainerFromIndex(static_cast<int>(i)).try_as<ContentControl>())
-                if(auto root=container.ContentTemplateRoot().try_as<FrameworkElement>())update_emoji_tile(i,root);
+                if(auto root=container.ContentTemplateRoot().try_as<FrameworkElement>())update_character_tile(i,root);
     }
 }
 void MainWindow::sync_emoji_categories(){
@@ -760,7 +764,7 @@ void MainWindow::render_extra(){
     };
     auto add_character=[&](const repaste::LocalCharacter& ch){
         if(repaste::matches(ch.value,q)||repaste::matches(ch.name,q)||repaste::matches(ch.category,q))
-            add(ch.kind,ch.id,false,emoji_grid_?std::wstring(ch.value):std::wstring(ch.value)+L"   "+ch.name+L"  ·  "+ch.category);
+            add(ch.kind,ch.id,false,character_grid_?std::wstring(ch.value):std::wstring(ch.value)+L"   "+ch.name+L"  ·  "+ch.category);
     };
     if(section_==3){
         for(const auto& ref:recent_.entries()){
@@ -781,20 +785,20 @@ void MainWindow::render_extra(){
         }
     }else{
         const auto kind=section_==4?RecentKind::emoji:section_==5?RecentKind::kaomoji:RecentKind::symbol;
-        if(emoji_grid_&&emoji_category_==1){
+        if(character_grid_==4&&emoji_category_==1){
             for(const auto& ref:recent_.entries())
                 if(ref.kind==RecentKind::emoji)
                     if(const auto* ch=repaste::local_character(ref.kind,ref.id))add_character(*ch);
         }else{
             constexpr const wchar_t* categories[]{L"",L"",L"Faces",L"People",L"Nature",L"Food",L"Activities",L"Objects and hearts"};
             for(const auto& ch:repaste::local_characters)
-                if(ch.kind==kind&&(!emoji_grid_||emoji_category_==0||std::wstring_view(ch.category)==categories[emoji_category_]))
+                if(ch.kind==kind&&(character_grid_!=4||emoji_category_==0||std::wstring_view(ch.category)==categories[emoji_category_]))
                     add_character(ch);
         }
     }
     if(!visible_.empty())result_list().SelectedIndex(0);
     EmptyState().Text(section_==3?L"No recent items. Use content from RePaste first.":
-        emoji_grid_&&emoji_category_==1?L"No recent emoji.":L"No matching characters.");
+        character_grid_==4&&emoji_category_==1?L"No recent emoji.":L"No matching characters.");
     EmptyState().Visibility(visible_.empty()?Visibility::Visible:Visibility::Collapsed);
     panel_message(twemoji_grid()?L"Twemoji · Twitter and contributors · CC BY 4.0":L"");
     loading_=false;selection_changed();
