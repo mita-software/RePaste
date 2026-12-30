@@ -67,6 +67,9 @@ static void round_quick_panel(HWND hwnd){
 }
 MainWindow::MainWindow() {
     InitializeComponent();
+    normal_items_panel_=Items().ItemsPanel();
+    normal_item_template_=Items().ItemTemplate();
+    normal_item_container_=Items().ItemContainerStyle();
     Title(L"RePaste");
     static_cast<Window>(*this).as<IWindowNative>()->get_WindowHandle(&hwnd_);
     AppWindow().IsShownInSwitchers(false);
@@ -102,7 +105,7 @@ MainWindow::MainWindow() {
     OnlineSearch().Click([this](auto const&,auto const&){search_online();});
     SearchAll().Checked([this](auto const&,auto const&){if(!loading_)set_search_all(true);});
     SearchAll().Unchecked([this](auto const&,auto const&){if(!loading_)set_search_all(false);});
-    EmojiSource().SelectionChanged([this](auto const&,auto const&){if(preference_loading_)return;const int i=EmojiSource().SelectedIndex();if(i<0||i>1)return;auto next=preferences_;next.emoji=static_cast<DWORD>(i);if(repaste::save_ui_preferences(next))preferences_=next;else{preference_loading_=true;EmojiSource().SelectedIndex(preferences_.emoji);preference_loading_=false;panel_message(L"Could not save preferences.");}if(shown_&&section_==4){clear_media();selection_changed();}});
+    EmojiSource().SelectionChanged([this](auto const&,auto const&){if(preference_loading_)return;const int i=EmojiSource().SelectedIndex();if(i<0||i>1)return;auto next=preferences_;next.emoji=static_cast<DWORD>(i);if(repaste::save_ui_preferences(next))preferences_=next;else{preference_loading_=true;EmojiSource().SelectedIndex(preferences_.emoji);preference_loading_=false;panel_message(L"Could not save preferences.");}if(shown_&&section_==4&&!search_all_){clear_media();render_extra();}});
     SettingsButton().Click([this](auto const&,auto const&){open_settings();});
     Root().PointerPressed([this](auto const&,Input::PointerRoutedEventArgs const& e){
         if(!shown_||drag_pointer_||!e.GetCurrentPoint(Root()).Properties().IsLeftButtonPressed())return;
@@ -165,6 +168,11 @@ MainWindow::MainWindow() {
         if(index<0||static_cast<size_t>(index)>=kinds_.size())return;
         if(auto outline=root.FindName(L"CardSelectionBorder").try_as<Border>())
             outline.Visibility(index==Items().SelectedIndex()?Visibility::Visible:Visibility::Collapsed);
+        if(emoji_grid_){
+            update_emoji_tile(size_t(index),root);
+            if(!loading_)load_emoji_tiles();
+            return;
+        }
         if(const auto number=root.FindName(L"CardNumber").try_as<TextBlock>()){
             number.Text(index<9?hstring(std::to_wstring(index+1)):hstring{});
             number.Visibility(index<9?Visibility::Visible:Visibility::Collapsed);
@@ -272,6 +280,7 @@ void MainWindow::hide_panel() {
     AppWindow().Hide();
     loading_=true;++results_epoch_;Items().Items().Clear();visible_.clear();pins_.clear();kinds_.clear();Search().Text(L"");loading_=false;
     set_card_preview(nullptr);
+    emoji_tiles_.clear();
 }
 void MainWindow::secure_lock() { vault_.hide(); }
 void MainWindow::exit_app() { exiting_=true; vault_.close(); recent_.stop(); attachment_clipboard_.close(); if(manager_)manager_.Close(); Close(); Application::Current().Exit(); }
@@ -336,7 +345,7 @@ void MainWindow::show_card_menu(int index,FrameworkElement const& anchor){
     const bool gif=!search_all_&&section_==7,twemoji=!search_all_&&section_==4&&EmojiSource().SelectedIndex()==1;
     if(twemoji)add(L"Copy as image",[this]{copy_online(true);});
     if(gif||twemoji){
-        add(L"Load preview",[this]{preview_online();});
+        if(gif)add(L"Load preview",[this]{preview_online();});
         add(L"Source and license",[this]{
             const auto id=row_id();
             const std::wstring url=section_==7&&id&&id<=gifs_.size()?gifs_[size_t(id-1)].source:L"https://github.com/jdecked/twemoji/blob/main/LICENSE-GRAPHICS";
@@ -390,12 +399,14 @@ void MainWindow::thumbnail_ready(){
             if(auto root=container.ContentTemplateRoot().try_as<FrameworkElement>()){
                 if(auto outline=root.FindName(L"CardSelectionBorder").try_as<Border>())
                     outline.Visibility(static_cast<int>(i)==Items().SelectedIndex()?Visibility::Visible:Visibility::Collapsed);
-                if(kinds_[i]==repaste::RecentKind::clipboard)
+                if(emoji_grid_)update_emoji_tile(i,root);
+                else if(kinds_[i]==repaste::RecentKind::clipboard)
                     if(auto preview=root.FindName(L"CardPreview").try_as<Image>())
                         update_card_thumbnail(i,preview);
             }
         }
     }
+    if(twemoji_grid())load_emoji_tiles();
 }
 void MainWindow::key_down(Input::KeyRoutedEventArgs const& e) {
     using Windows::System::VirtualKey;
@@ -452,8 +463,12 @@ void MainWindow::key_down(Input::KeyRoutedEventArgs const& e) {
     else if(key==VirtualKey::Enter&&in_search&&!search_all_&&section_==7&&!ctrl&&!shift) {search_online();}
     else if(key==VirtualKey::Enter&&(in_search||in_list)) {
         if(shift&&!ctrl){plain_id_=row_id();plain_kind_=selected_kind();}else transfer(ctrl);
-    } else if(!in_combo&&!ctrl&&!alt&&!shift&&(key==VirtualKey::Up||key==VirtualKey::Down)&&!visible_.empty()) {
-        const int next=std::clamp(Items().SelectedIndex()+(key==VirtualKey::Up?-1:1),0,static_cast<int>(visible_.size())-1);
+    } else if(!in_combo&&!ctrl&&!alt&&!shift&&!visible_.empty()&&
+        (key==VirtualKey::Up||key==VirtualKey::Down||
+         (emoji_grid_&&!in_search&&(key==VirtualKey::Left||key==VirtualKey::Right)))) {
+        const int columns=emoji_grid_?std::max(1,static_cast<int>((Items().ActualWidth()-16)/56)):1;
+        const int delta=key==VirtualKey::Up?-columns:key==VirtualKey::Down?columns:key==VirtualKey::Left?-1:1;
+        const int next=std::clamp(Items().SelectedIndex()+delta,0,static_cast<int>(visible_.size())-1);
         Items().SelectedIndex(next);Items().ScrollIntoView(Items().SelectedItem());
     } else return;
     e.Handled(true);
@@ -532,6 +547,85 @@ void MainWindow::sync_tabs(){
     Automation::AutomationProperties::SetName(Search(),Search().PlaceholderText());
     EmojiSource().Visibility(!search_all_&&section_==4?Visibility::Visible:Visibility::Collapsed);
     OnlineSearch().Visibility(!search_all_&&section_==7?Visibility::Visible:Visibility::Collapsed);
+    set_emoji_grid(!search_all_&&section_==4);
+}
+bool MainWindow::twemoji_grid() const{
+    return emoji_grid_&&section_==4&&!search_all_&&preferences_.emoji==1;
+}
+void MainWindow::set_emoji_grid(bool enabled){
+    if(emoji_grid_==enabled)return;
+    emoji_grid_=enabled;
+    const auto resources=Root().Resources();
+    Items().Items().Clear();
+    Items().ItemTemplate(enabled?resources.Lookup(box_value(L"EmojiItemTemplate")).as<DataTemplate>():normal_item_template_);
+    Items().ItemContainerStyle(enabled?resources.Lookup(box_value(L"EmojiItemContainer")).as<Style>():normal_item_container_);
+    Items().ItemsPanel(enabled?resources.Lookup(box_value(L"EmojiItemsPanel")).as<ItemsPanelTemplate>():normal_items_panel_);
+    Items().Padding(enabled?Thickness{0,0,16,0}:Thickness{0,0,0,0});
+}
+void MainWindow::update_emoji_tile(size_t index,FrameworkElement const& root){
+    if(!emoji_grid_||index>=visible_.size())return;
+    const auto* ch=repaste::local_character(repaste::RecentKind::emoji,visible_[index]);
+    const auto glyph=root.FindName(L"EmojiGlyph").try_as<TextBlock>();
+    const auto artwork=root.FindName(L"EmojiArtwork").try_as<Image>();
+    if(!ch||!glyph||!artwork)return;
+    Automation::AutomationProperties::SetName(root,ch->name);
+    ToolTipService::SetToolTip(root,box_value(hstring(ch->name)));
+    const auto found=std::find_if(emoji_tiles_.begin(),emoji_tiles_.end(),[&](const auto& entry){return entry.id==ch->id;});
+    if(!twemoji_grid()){
+        artwork.Source(nullptr);artwork.Visibility(Visibility::Collapsed);
+        glyph.Text(ch->value);glyph.Visibility(Visibility::Visible);return;
+    }
+    const bool loaded=found!=emoji_tiles_.end()&&found->bitmap;
+    artwork.Source(loaded?found->bitmap.as<Media::ImageSource>():Media::ImageSource{nullptr});
+    artwork.Visibility(loaded?Visibility::Visible:Visibility::Collapsed);
+    glyph.Text(found==emoji_tiles_.end()?L"…":L"×");
+    glyph.Visibility(loaded?Visibility::Collapsed:Visibility::Visible);
+    if(found!=emoji_tiles_.end()&&!loaded)
+        ToolTipService::SetToolTip(root,box_value(hstring(std::wstring(ch->name)+L" — Twemoji unavailable")));
+}
+winrt::fire_and_forget MainWindow::load_emoji_tiles(){
+    if(emoji_loading_||!shown_||loading_||!twemoji_grid())co_return;
+    auto lifetime=get_strong();
+    emoji_loading_=true;
+    struct Reset{bool& flag;~Reset(){flag=false;}} reset{emoji_loading_};
+    winrt::apartment_context ui;
+    while(shown_&&!exiting_&&twemoji_grid()){
+        uint64_t id=0;
+        for(size_t i=0;i<visible_.size();++i){
+            if(!Items().ContainerFromIndex(static_cast<int>(i)))continue;
+            const auto candidate=visible_[i];
+            if(std::none_of(emoji_tiles_.begin(),emoji_tiles_.end(),[=](const auto& entry){return entry.id==candidate;})){id=candidate;break;}
+        }
+        if(!id)break;
+        const auto* ch=repaste::local_character(repaste::RecentKind::emoji,id);
+        if(!ch)break;
+        const auto path=repaste::online::emoji_path(ch->value);
+        const auto epoch=results_epoch_;
+        repaste::online::Media result;
+        co_await winrt::resume_background();
+        const HRESULT com=CoInitializeEx(nullptr,COINIT_MULTITHREADED);
+        try{if(SUCCEEDED(com)||com==RPC_E_CHANGED_MODE)result=repaste::online::load(path,false);}catch(...){}
+        if(SUCCEEDED(com))CoUninitialize();
+        co_await ui;
+        if(!shown_||exiting_||!twemoji_grid())break;
+        if(epoch!=results_epoch_)continue;
+        EmojiTile entry;entry.id=id;
+        try{
+            if(!result.png.empty()){
+                Windows::Storage::Streams::InMemoryRandomAccessStream stream;
+                Windows::Storage::Streams::DataWriter writer(stream);
+                writer.WriteBytes(result.png);co_await writer.StoreAsync();writer.DetachStream();stream.Seek(0);
+                Media::Imaging::BitmapImage bitmap;co_await bitmap.SetSourceAsync(stream);
+                entry.bitmap=bitmap;entry.png=std::move(result.png);
+            }
+        }catch(...){}
+        if(!shown_||exiting_||!twemoji_grid())break;
+        if(epoch!=results_epoch_)continue;
+        emoji_tiles_.push_back(std::move(entry));
+        for(size_t i=0;i<visible_.size();++i)if(visible_[i]==id)
+            if(auto container=Items().ContainerFromIndex(static_cast<int>(i)).try_as<ListViewItem>())
+                if(auto root=container.ContentTemplateRoot().try_as<FrameworkElement>())update_emoji_tile(i,root);
+    }
 }
 void MainWindow::render_extra(){
     if(loading_)return;
@@ -544,7 +638,7 @@ void MainWindow::render_extra(){
     };
     auto add_character=[&](const repaste::LocalCharacter& ch){
         if(repaste::matches(ch.value,q)||repaste::matches(ch.name,q)||repaste::matches(ch.category,q))
-            add(ch.kind,ch.id,false,std::wstring(ch.value)+L"   "+ch.name+L"  ·  "+ch.category);
+            add(ch.kind,ch.id,false,emoji_grid_?std::wstring(ch.value):std::wstring(ch.value)+L"   "+ch.name+L"  ·  "+ch.category);
     };
     if(section_==3){
         for(const auto& ref:recent_.entries()){
@@ -570,7 +664,7 @@ void MainWindow::render_extra(){
     if(!visible_.empty())Items().SelectedIndex(0);
     EmptyState().Text(section_==3?L"No recent items. Use content from RePaste first.":L"No matching characters.");
     EmptyState().Visibility(visible_.empty()?Visibility::Visible:Visibility::Collapsed);
-    panel_message(L"");
+    panel_message(twemoji_grid()?L"Twemoji · Twitter and contributors · CC BY 4.0":L"");
     loading_=false;selection_changed();
 }
 
@@ -632,7 +726,8 @@ void MainWindow::transfer(bool copy_only,bool plain) {
         const auto found=std::find_if(prompts_.begin(),prompts_.end(),[=](const auto& p){return p.id==id;});
         if(found!=prompts_.end()&&core::paste_text(found->text,copy_only))recent_.record(kind,id,found->created);
     }else if(const auto* ch=repaste::local_character(kind,id)){
-        if(core::paste_text(ch->value,copy_only))recent_.record(kind,id);
+        const bool ok=kind==RecentKind::emoji&&!copy_only?core::insert_unicode(ch->value):core::paste_text(ch->value,copy_only);
+        if(ok)recent_.record(kind,id);
     }
 }
 
@@ -704,6 +799,11 @@ winrt::fire_and_forget MainWindow::preview_online(){
 void MainWindow::copy_online(bool copy_only){
     const auto id=row_id();
     if(!id)return;
+    if(twemoji_grid()){
+        const auto found=std::find_if(emoji_tiles_.begin(),emoji_tiles_.end(),[=](const auto& entry){return entry.id==id;});
+        if(found==emoji_tiles_.end()||found->png.empty()){panel_message(L"Twemoji artwork is not available yet.");return;}
+        core::paste_media(found->png,{},true);return;
+    }
     if(media_id_!=id||media_.png.empty()){preview_online();return;}
     core::paste_media(media_.png,media_.gif,copy_only);
 }
